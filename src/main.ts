@@ -1116,6 +1116,7 @@ function toggleSide() {
 }
 appEl.classList.toggle('side-hidden', !prefs.side);
 $('btn-side').onclick = toggleSide;
+$('btn-about').onclick = () => welcome();
 const closeSideNarrow = () => $('side').classList.remove('open');
 $('btn-worklist').innerHTML = icon('list') + '<span>Study list</span>';
 $('btn-worklist').onclick = () => worklist();

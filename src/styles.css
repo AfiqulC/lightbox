@@ -13,7 +13,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 #app.side-hidden{grid-template-columns:0 minmax(0,1fr)}
 #app.side-hidden #side{visibility:hidden;border:0}
 #bar{grid-column:1/-1;display:flex;align-items:center;gap:6px;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--line)}
-.brand{display:flex;align-items:center;gap:8px;font:600 18px/1 "Inter Tight",Inter,sans-serif;letter-spacing:-.01em;padding-right:10px;flex:none}
+.brand{display:flex;align-items:center;gap:8px;background:none;border:0;color:inherit;cursor:pointer;border-radius:8px;padding:4px 10px 4px 4px;font:600 18px/1 "Inter Tight",Inter,sans-serif;letter-spacing:-.01em;padding-right:10px;flex:none}
+.brand:hover{background:rgba(255,255,255,.06)}
 .brand svg{width:24px;height:24px;fill:none;stroke:var(--accent);stroke-width:1.6}
 .brand svg .fill{fill:var(--accent);stroke:none;opacity:.85}
 #tools{display:flex;align-items:center;gap:2px;flex:1;overflow-x:auto;scrollbar-width:thin;height:100%}
