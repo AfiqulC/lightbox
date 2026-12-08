@@ -12,6 +12,13 @@ A free DICOM viewer for teaching and home use, with PACS-style tools, anonymisat
 - Published as a Claude artifact ("Lightbox DICOM Viewer"). Republish every file in `dist/`. The host does not serve `.zip` or `.dcm` files, so teaching cases are ZIPs wrapped as base64 JS modules (`scripts/cases/tojs.mjs`).
 - Teaching cases: `src/cases.ts` holds the descriptions, `public/cases/` the data. `scripts/cases/README.md` lists the sources: The Cancer Imaging Archive via NCI Imaging Data Commons, CC BY licences, with collection, patient and DOI for each case.
 
+## Desktop app (Mac and Windows)
+
+- Electron wrapper in `desktop/`. It serves `dist/` over a private `app://` scheme and blocks all internet requests.
+- Try it locally with `npm run desktop`. Build installers for the current computer with `npm run dist` (output in `release/`).
+- Releases: pushing a tag such as `v1.0.1` runs `.github/workflows/desktop.yml`. That builds the Mac `.dmg` files (Apple chip and Intel) and the Windows `.exe` on GitHub's machines and attaches them to a GitHub Release. Bump `version` in `package.json` to match.
+- The installers are not code-signed: the Mac build only has an ad-hoc signature (`desktop/adhoc-sign.cjs`), so macOS and Windows show a warning on first launch. The Release notes explain how to get past it. Removing the warning needs an Apple Developer ID (notarised) and a Windows code-signing certificate.
+
 ## Main source files
 
 | File | What it does |

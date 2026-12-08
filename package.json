@@ -1,26 +1,88 @@
 {
   "name": "lightbox-dicom-viewer",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Free, open-source DICOM viewer for teaching: MPR, 3D, measurements and anonymisation. Runs locally.",
   "scripts": {
     "codecs": "node scripts/codecs.mjs",
     "dev": "npm run codecs && vite",
     "build": "npm run codecs && tsc -p . && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "desktop": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --publish never"
   },
   "keywords": [],
-  "author": "",
+  "author": "AfiqulC",
   "license": "MIT",
   "devDependencies": {
+    "@cornerstonejs/codec-charls": "^1.2.3",
+    "@cornerstonejs/codec-openjpeg": "^1.2.4",
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
+    "fflate": "^0.8.2",
+    "jpeg-js": "^0.4.4",
+    "jpeg-lossless-decoder-js": "^2.1.2",
     "typescript": "^5.9.3",
     "vite": "^5.4.21"
   },
-  "dependencies": {
-    "@cornerstonejs/codec-charls": "^1.2.3",
-    "@cornerstonejs/codec-openjpeg": "^1.2.4",
-    "fflate": "^0.8.2",
-    "jpeg-js": "^0.4.4",
-    "jpeg-lossless-decoder-js": "^2.1.2"
-  },
-  "private": true
+  "private": true,
+  "productName": "Lightbox",
+  "main": "desktop/main.cjs",
+  "build": {
+    "appId": "io.github.afiqulc.lightbox",
+    "productName": "Lightbox",
+    "copyright": "Lightbox. Not for diagnostic use.",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "desktop/main.cjs",
+      "package.json"
+    ],
+    "afterPack": "desktop/adhoc-sign.cjs",
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.medical",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "Lightbox-${version}-Mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "Lightbox ${version}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Lightbox-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Lightbox"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Graphics"
+    }
+  }
 }
