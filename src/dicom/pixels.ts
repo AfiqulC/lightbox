@@ -121,22 +121,33 @@ function loadScript(src: string): Promise<void> {
     document.head.appendChild(s);
   });
 }
+function b64(s: string): Uint8Array {
+  const bin = atob(s); const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
 async function loadCodec(base: string, wasmGlobal: string, jsGlobal: string): Promise<any> {
   const root = new URL('codecs/', document.baseURI).href;
-  const opts = { locateFile: (f: string) => root + f };
+  const bins = () => ((window as any).__lbBin ?? {}) as Record<string, string>;
   try {
     if (typeof WebAssembly !== 'object') throw new Error('no wasm');
+    await loadScript(root + base + 'wasm_bin.js');
     await loadScript(root + base + 'wasm_decode.js');
-    return await (window as any)[wasmGlobal](opts);
+    const wasmBinary = b64(bins()[base + 'wasm']);
+    return await (window as any)[wasmGlobal]({ wasmBinary, locateFile: (f: string) => root + f });
   } catch {
+    // asm.js fallback (no WebAssembly needed); memory image supplied in-process
+    await loadScript(root + base + 'js_mem.js');
     await loadScript(root + base + 'js_decode.js');
-    return await (window as any)[jsGlobal](opts);
+    const mem = b64(bins()[base + 'js']).buffer;
+    const memoryInitializerRequest = { status: 200, response: mem, addEventListener() { /* response already present */ } };
+    return await (window as any)[jsGlobal]({ memoryInitializerRequest, locateFile: (f: string) => root + f });
   }
 }
 function codec(name: 'j2k' | 'jls') {
   let p = codecCache.get(name);
   if (!p) {
-    p = name === 'j2k' ? loadCodec('openjpeg', 'OpenJPEGWASM', 'OpenJPEGJS') : loadCodec('charls', 'CharLSWASM', 'CharLSJS');
+    p = name === 'j2k' ? loadCodec('openjpeg', 'OpenJPEGWASM', 'OpenJPEGJS') : loadCodec('charls', 'CharLSWASM', 'CharLS');
     codecCache.set(name, p);
     p.catch(() => codecCache.delete(name));
   }
