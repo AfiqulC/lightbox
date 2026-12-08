@@ -1,8 +1,18 @@
 # Lightbox Viewer
 
-A free DICOM viewer for teaching and home use, with PACS-style tools, anonymisation, MPR, 3D, PET/CT fusion, real teaching cases, quiz mode, case notes and a semi-automatic lesion volume tool.
+A free, open-source DICOM viewer for teaching and home use, with PACS-style tools, anonymisation, MPR, 3D, PET/CT fusion, real teaching cases, quiz mode, case notes and a semi-automatic lesion volume tool.
 
 **Not for diagnostic use.** Everything runs in the browser: scans and notes stay on the computer that opens them and are never uploaded.
+
+- **Download** for Mac or Windows from the [latest release](https://github.com/AfiqulC/lightbox/releases/latest), or use it in your browser.
+- **Licence:** MIT (see `LICENSE`). Teaching cases are CC BY, credited in `scripts/cases/README.md` and on the website.
+
+## Website
+
+- `site/` is the website: plain HTML pages (`index.html`, `download.html`, `privacy.html`, `terms.html`, `open-source.html`, `404.html`) with `css/site.css`, `js/site.js`, self-hosted fonts and screenshots in `img/`. Edit the HTML directly; the header and footer are repeated in each page.
+- `.github/workflows/pages.yml` publishes it on GitHub Pages on every push to `main` that touches the site or the app, with the browser version of the app at `/app/`.
+- Download buttons point at `releases/latest/download/<file>`, so installer file names have no version number (set in `package.json` under `build`).
+- No cookies, analytics or third-party requests, on the site or in the app. Keep it that way, or update `site/privacy.html` first.
 
 ## For Claude (or anyone picking this up)
 

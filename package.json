@@ -1,6 +1,6 @@
 {
   "name": "lightbox-dicom-viewer",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Free, open-source DICOM viewer for teaching: MPR, 3D, measurements and anonymisation. Runs locally.",
   "scripts": {
     "codecs": "node scripts/codecs.mjs",
@@ -16,6 +16,8 @@
   "devDependencies": {
     "@cornerstonejs/codec-charls": "^1.2.3",
     "@cornerstonejs/codec-openjpeg": "^1.2.4",
+    "@fontsource/inter": "^5.3.1",
+    "@fontsource/inter-tight": "^5.3.1",
     "electron": "^33.4.11",
     "electron-builder": "^25.1.8",
     "fflate": "^0.8.2",
@@ -55,7 +57,7 @@
       "identity": null,
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "artifactName": "Lightbox-Viewer-${version}-Mac-${arch}.${ext}"
+      "artifactName": "Lightbox-Viewer-Mac-${arch}.${ext}"
     },
     "dmg": {
       "title": "Lightbox Viewer ${version}"
@@ -69,7 +71,7 @@
           ]
         }
       ],
-      "artifactName": "Lightbox-Viewer-Setup-${version}.${ext}"
+      "artifactName": "Lightbox-Viewer-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
