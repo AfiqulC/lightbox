@@ -52,18 +52,18 @@ jobs:
         with:
           tag_name: v${{ steps.v.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: Lightbox ${{ steps.v.outputs.version }}
+          name: Lightbox Viewer ${{ steps.v.outputs.version }}
           make_latest: true
           files: out/*
           body: |
             **Download the installer for your computer**
-            - **Mac with Apple chip (M1, M2, M3, M4):** `Lightbox-…-Mac-arm64.dmg`
-            - **Older Intel Mac:** `Lightbox-…-Mac-x64.dmg`
-            - **Windows:** `Lightbox-Setup-….exe`
+            - **Mac with Apple chip (M1, M2, M3, M4):** `Lightbox-Viewer-…-Mac-arm64.dmg`
+            - **Older Intel Mac:** `Lightbox-Viewer-…-Mac-x64.dmg`
+            - **Windows:** `Lightbox-Viewer-Setup-….exe`
 
             Not sure which Mac you have? Apple menu → About This Mac: "Chip: Apple M…" means Apple chip; "Processor: Intel" means Intel.
 
-            **First launch on Mac:** open the .dmg and drag Lightbox to Applications. The first time you open it, macOS says it can't check the app for malicious software. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Lightbox. You only need to do this once.
+            **First launch on Mac:** open the .dmg and drag Lightbox Viewer to Applications. The first time you open it, macOS says it can't check the app for malicious software. Click **Done**, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Lightbox Viewer. You only need to do this once.
 
             **First launch on Windows:** if a blue "Windows protected your PC" box appears, click **More info → Run anyway**.
 

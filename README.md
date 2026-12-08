@@ -1,4 +1,4 @@
-# Lightbox
+# Lightbox Viewer
 
 A free DICOM viewer for teaching and home use, with PACS-style tools, anonymisation, MPR, 3D, PET/CT fusion, real teaching cases, quiz mode, case notes and a semi-automatic lesion volume tool.
 

@@ -1827,7 +1827,7 @@ function openTab(name: string) { (document.querySelector(`.tab[data-tab="${name}
 
 // ---------------- welcome ----------------
 function welcome() {
-  const d = dialog('Welcome to Lightbox', { narrow: true });
+  const d = dialog('Welcome to Lightbox Viewer', { narrow: true });
   const tip = (ic: string, t: string, b: string) => h('div', { class: 'wtip' }, h('i', { html: icon(ic) }), h('div', {}, h('b', {}, t), h('span', {}, b)));
   d.body.append(
     h('p', { class: 'muted' }, 'A free DICOM viewer for teaching and learning. Everything stays on this computer.'),
@@ -1929,16 +1929,13 @@ cacheEvents.notify = () => { if (!cacheRaf) cacheRaf = requestAnimationFrame(() 
   }
 })();
 function drawIcon() {
+  // the Lightbox mark: four bars from dark to lit, like a greyscale ramp
   const c = h('canvas', { width: 256, height: 256 }) as HTMLCanvasElement;
   const g = c.getContext('2d')!;
-  const grd = g.createLinearGradient(0, 0, 0, 256); grd.addColorStop(0, '#1d2329'); grd.addColorStop(1, '#0b0d0f');
-  g.fillStyle = grd; g.beginPath(); g.roundRect(8, 8, 240, 240, 52); g.fill();
-  g.fillStyle = '#6cc4ff'; g.globalAlpha = 0.95; g.beginPath(); g.roundRect(48, 60, 160, 120, 14); g.fill();
-  g.globalAlpha = 1; g.fillStyle = '#0b0d0f';
-  g.beginPath(); g.ellipse(128, 120, 46, 54, 0, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#6cc4ff'; g.beginPath(); g.ellipse(128, 120, 34, 42, 0, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#0b0d0f'; g.beginPath(); g.ellipse(116, 112, 6, 14, 0, 0, Math.PI * 2); g.ellipse(140, 112, 6, 14, 0, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#6cc4ff'; g.fillRect(104, 196, 48, 10); g.fillRect(122, 180, 12, 20);
+  g.fillStyle = '#1a2027'; g.beginPath(); g.roundRect(4, 4, 248, 248, 56); g.fill();
+  ['#2a343e', '#4d6275', '#8db7d6', '#6cc4ff'].forEach((col, i) => {
+    g.fillStyle = col; g.beginPath(); g.roundRect(44 + i * 44, 52, 36, 152, 10); g.fill();
+  });
   return c.toDataURL('image/png');
 }
 

@@ -1,4 +1,4 @@
-// Lightbox desktop app (Electron). Serves the built web app from inside the package over a
+// Lightbox Viewer desktop app (Electron). Serves the built web app from inside the package over a
 // private app:// scheme and blocks all internet access, so scans and notes never leave the computer.
 const { app, BrowserWindow, protocol, net, session, shell, Menu } = require('electron');
 const path = require('node:path');
@@ -10,11 +10,13 @@ protocol.registerSchemesAsPrivileged([
 
 const ROOT = path.join(__dirname, '..', 'dist');
 let win = null;
+// keep the library in the same folder as version 1.0.0 (named Lightbox) so nothing is lost on update
+app.setPath('userData', path.join(app.getPath('appData'), 'Lightbox'));
 
 function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 900, minHeight: 600,
-    title: 'Lightbox', backgroundColor: '#0b0d0f', show: false,
+    title: 'Lightbox Viewer', backgroundColor: '#0b0d0f', show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
   });
   win.once('ready-to-show', () => win.show());
@@ -42,7 +44,7 @@ app.whenReady().then(() => {
     { label: 'File', submenu: [{ role: 'quit', label: 'Exit' }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'togglefullscreen' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] },
-    { label: 'Help', submenu: [{ label: 'Lightbox on GitHub', click: () => shell.openExternal('https://github.com/AfiqulC/lightbox') }] },
+    { label: 'Help', submenu: [{ label: 'Lightbox Viewer on GitHub', click: () => shell.openExternal('https://github.com/AfiqulC/lightbox') }] },
   ]));
   createWindow();
 });

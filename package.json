@@ -1,6 +1,6 @@
 {
   "name": "lightbox-dicom-viewer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Free, open-source DICOM viewer for teaching: MPR, 3D, measurements and anonymisation. Runs locally.",
   "scripts": {
     "codecs": "node scripts/codecs.mjs",
@@ -25,12 +25,12 @@
     "vite": "^5.4.21"
   },
   "private": true,
-  "productName": "Lightbox",
+  "productName": "Lightbox Viewer",
   "main": "desktop/main.cjs",
   "build": {
     "appId": "io.github.afiqulc.lightbox",
-    "productName": "Lightbox",
-    "copyright": "Lightbox. Not for diagnostic use.",
+    "productName": "Lightbox Viewer",
+    "copyright": "Lightbox Viewer. Not for diagnostic use.",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -55,10 +55,10 @@
       "identity": null,
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "artifactName": "Lightbox-${version}-Mac-${arch}.${ext}"
+      "artifactName": "Lightbox-Viewer-${version}-Mac-${arch}.${ext}"
     },
     "dmg": {
-      "title": "Lightbox ${version}"
+      "title": "Lightbox Viewer ${version}"
     },
     "win": {
       "target": [
@@ -69,7 +69,7 @@
           ]
         }
       ],
-      "artifactName": "Lightbox-Setup-${version}.${ext}"
+      "artifactName": "Lightbox-Viewer-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
