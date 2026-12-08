@@ -43,9 +43,9 @@ export interface TeachingCase {
 export const CASES: TeachingCase[] = [
   {
     id: 'lung-pet-ct',
-    file: 'cases/lung-cancer-pet-ct.zip',
+    file: 'cases/lung-cancer-pet-ct.js',
     title: 'Lung adenocarcinoma on PET/CT',
-    modality: 'PET/CT', region: 'Chest', size: '16 MB',
+    modality: 'PET/CT', region: 'Chest', size: '22 MB',
     history: '58-year-old woman. Biopsy-proven adenocarcinoma of the lung. FDG PET/CT for staging.',
     findings: [
       'Irregular soft-tissue nodule, about 2 cm, at the left lung apex (left upper lobe), posteriorly.',
@@ -72,10 +72,10 @@ export const CASES: TeachingCase[] = [
   },
   {
     id: 'kidney',
-    file: 'cases/kidney-mass-ct.zip',
+    file: 'cases/kidney-mass-ct.js',
     title: 'Solid renal mass on multiphase CT',
     modality: 'CT', region: 'Abdomen',
-    size: '20 MB',
+    size: '26 MB',
     history: '70-year-old woman with a renal mass, imaged before surgery (nephrectomy).',
     findings: [
       'Rounded, solid, enhancing mass about 3 cm arising from the anteromedial left kidney.',
@@ -97,9 +97,9 @@ export const CASES: TeachingCase[] = [
   },
   {
     id: 'glioma',
-    file: 'cases/brain-glioma-mri.zip',
+    file: 'cases/brain-glioma-mri.js',
     title: 'Frontal glioma: before and during surgery',
-    modality: 'MRI', region: 'Brain', size: '17 MB',
+    modality: 'MRI', region: 'Brain', size: '22 MB',
     history: 'Adult with a glioma. MRI before surgery, and intra-operative MRI after resection.',
     findings: [
       'Right frontal mass, about 3–4 cm, close to the midline: high signal on T2, low signal on T1, with little or no enhancement.',
@@ -121,9 +121,9 @@ export const CASES: TeachingCase[] = [
   },
   {
     id: 'covid-cxr',
-    file: 'cases/covid-chest-xray.zip',
+    file: 'cases/covid-chest-xray.js',
     title: 'COVID-19 pneumonia: chest X-rays 9 days apart',
-    modality: 'X-ray', region: 'Chest', size: '4 MB',
+    modality: 'X-ray', region: 'Chest', size: '5 MB',
     history: '57-year-old woman admitted with COVID-19. Portable AP chest radiographs on day 0 and day 9.',
     findings: [
       'Day 0: patchy, reticular and hazy opacities in both lungs, most obvious in the mid and lower zones.',

@@ -770,6 +770,17 @@ function caseLibrary() {
     h('p', { class: 'muted small' }, 'Source: The Cancer Imaging Archive, via the NCI Imaging Data Commons. Each case lists its collection, DOI and licence. Not for diagnostic use.'));
   d.foot.append(h('button', { class: 'btn', onclick: d.close }, 'Close'));
 }
+/** Case files are JS modules holding a base64 zip (the host serves scripts, not archives). */
+function unwrapCase(js: Uint8Array): Uint8Array {
+  const a = js.indexOf(34), b = js.lastIndexOf(34); // the quoted base64 string
+  if (a < 0 || b <= a) throw new Error('case file is damaged');
+  const txt = new TextDecoder().decode(js.subarray(a + 1, b));
+  const fb = (Uint8Array as any).fromBase64;
+  if (fb) return fb(txt);
+  const bin = atob(txt), out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 const casePid = (c: TeachingCase) => /patient ([^)]+)\)/.exec(c.source)?.[1] ?? '';
 async function openCase(c: TeachingCase) {
   let studies = lib.studies.filter((s) => s.patientId === casePid(c));
@@ -788,8 +799,9 @@ async function openCase(c: TeachingCase) {
         showProgress(total ? 0.02 + 0.46 * (got / total) : 0.25, `Downloading ${c.title}… ${(got / 1e6).toFixed(0)} MB`);
       }
       bytes = new Uint8Array(got); let o = 0; for (const p of parts) { bytes.set(p, o); o += p.length; }
+      if (c.file.endsWith('.js')) bytes = unwrapCase(bytes);
     } catch (e: any) { hideProgress(); showToast(`Could not load the case (${e?.message ?? e})`, 'err'); return; }
-    await loadBuffers([{ name: c.file.split('/').pop()!, bytes }], 'Opened case:', true, false);
+    await loadBuffers([{ name: c.file.split('/').pop()!.replace(/\.js$/, '.zip'), bytes }], 'Opened case:', true, false);
     studies = lib.studies.filter((s) => s.patientId === casePid(c));
   }
   if (!studies.length) return;
