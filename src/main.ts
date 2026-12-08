@@ -11,6 +11,12 @@ import { annotations, KIND_LABEL } from './annotations';
 import { tagDialog, anonDialog, exportDialog, helpDialog, fmtBytes } from './dialogs';
 import { V3, dot, sub } from './math';
 import { CASES, TeachingCase } from './cases';
+import { loadSeg, segs, segState, segsFor, segCentre, segChanged, Segmentation, Segment, distanceTo } from './seg';
+import { regionGrow, growContext, autoTolerance, GrowResult, GrowContext, MAX_RADIUS_MM } from './grow';
+import { getNote, setNote, noteText, allTags, parseTags, CaseNote, CaseFile, CASE_JSON, isCaseJson } from './casenotes';
+import { togglePresent } from './present';
+import { loadProtocols, saveProtocols, protocolFor, seriesForPane, mainModality, words as descWords, Protocol } from './protocols';
+import { anonymiseSeries, defaultOptions } from './anon';
 import { buildVolume, canBuildVolume, volumeCenter, Volume } from './volume';
 import { saveFile, setToast, desktopInstall } from './platform';
 import { VRView } from './vr';
@@ -74,6 +80,7 @@ function makeViewport() {
   v.oncontext = viewportMenu;
   v.onseriesmenu = seriesMenu;
   v.oncine = () => updateToolbar();
+  v.ongrow = (x, p) => growAt(x, p);
   v.isKey = (x) => isKeyShown(x);
   v.onkey = (x) => toggleKey(x);
   v.oncalibrated = (x) => {
@@ -249,7 +256,9 @@ function setTool(t: Tool) {
     if (v?.img?.geo) { showToast('This image already has accurate mm spacing. Calibration is for X-rays without it.'); return; }
     showToast('Draw a line along something of known size (e.g. a calibration ball), then type its length');
   }
+  if (t === 'grow') showToast('Lesion volume: click inside a lesion on a CT or MRI slice');
   app.tool = t;
+  document.body.dataset.tool = t;
   for (const v of viewports) v.cancelDraft();
   updateToolbar(); updateStatus();
 }
@@ -295,6 +304,7 @@ const MORE: { tool: Tool; label: string; icon: string; key?: string }[] = [
   { tool: 'cobb', label: 'Cobb angle', icon: 'cobb', key: 'C' }, { tool: 'probe', label: 'Point value', icon: 'probe', key: 'V' },
   { tool: 'freehand', label: 'Freehand ROI', icon: 'freehand', key: 'D' }, { tool: 'arrow', label: 'Arrow', icon: 'arrow' }, { tool: 'text', label: 'Text label', icon: 'text' },
   { tool: 'calibrate', label: 'Calibrate ruler (X-ray)', icon: 'calibrate' },
+  { tool: 'grow', label: 'Lesion volume (3D, click inside)', icon: 'vr', key: 'Q' },
 ];
 function moreMenu(b: HTMLElement) {
   menu(b, (m) => { for (const t of MORE) m.append(menuItem(t.label, () => setTool(t.tool), { key: t.key, on: app.tool === t.tool, icon: icon(t.icon) })); });
@@ -435,6 +445,9 @@ function layoutMenu(b: HTMLElement) {
     }
     m.append(menuHead('Viewports'), pick, h('hr'),
       menuItem('Show whole study', () => { const st = activeVp()?.series?.study; if (st) showStudy(st.series); }),
+      menuItem('Show whole study (default layout)', () => { const st = activeVp()?.series?.study; if (st) showStudy(st.series, false); }),
+      menuItem('Save layout for this kind of study…', () => saveProtocolDialog(), { icon: icon('star') }),
+      menuItem('Saved layouts…', () => protocolsDialog(), { disabled: !loadProtocols().length }),
       menuItem('Compare with another study', () => compareMenuFor(activeVp()?.series?.study), { icon: icon('compare'), disabled: !priorsOf(activeVp()?.series?.study).length }));
   });
 }
@@ -655,7 +668,7 @@ function renderStudies() {
       const b = h('button', { class: 'se', draggable: 'true', 'data-tip': `${seriesLabel(s)}. Click to show, or drag onto a viewport.`, 'aria-label': seriesLabel(s), 'data-uid': s.uid },
         thumbFor(s), h('span', { class: 'n' }, String(n)),
         h('span', { class: 'cap' }, h('b', {}, s.modality), ' ', s.desc || `Series ${s.number}`));
-      b.onclick = () => { exitMprIfNeeded(); const v = activeVp() ?? viewports[0]; v.setSeries(s); updateEmptyHints(); closeSideNarrow(); };
+      b.onclick = () => { if (s.kind === 'seg') { segMenu(s, b); return; } exitMprIfNeeded(); const v = activeVp() ?? viewports[0]; v.setSeries(s); updateEmptyHints(); closeSideNarrow(); };
       b.ondblclick = () => { exitMprIfNeeded(); saved = null; setLayout(1, 1); viewports[0].setSeries(s); activate(viewports[0]); };
       b.ondragstart = (e) => { e.dataTransfer!.setData('text/x-series', s.uid); e.dataTransfer!.effectAllowed = 'copy'; };
       g.appendChild(b);
@@ -663,7 +676,10 @@ function renderStudies() {
     const x = h('button', { class: 'x', 'data-tip': 'Close study', 'aria-label': 'Close study', html: icon('close') });
     x.onclick = (e) => { e.stopPropagation(); closeStudy(st.uid, !!st.demo); };
     const priors = priorsOf(st);
-    const head = h('div', { class: 'study-h', role: 'button', tabindex: '0', 'data-tip': 'Click to show this study, or drag it onto a viewport to compare' }, h('b', {}, pname(st)), x,
+    const note = getNote(st.uid);
+    const pen = h('button', { class: 'x pen' + (note ? ' has' : ''), 'data-tip': note ? 'Edit case notes and diagnosis' : 'Add case notes and diagnosis', 'aria-label': 'Case notes', html: icon('note') });
+    pen.onclick = (e) => { e.stopPropagation(); noteDialog(st); };
+    const head = h('div', { class: 'study-h', role: 'button', tabindex: '0', 'data-tip': 'Click to show this study, or drag it onto a viewport to compare' }, h('b', {}, note?.title || pname(st)), pen, x,
       h('span', { class: 'muted' }, (app.hidePHI ? [st.age.replace(/^0+/, ''), st.sex] : [st.patientId, fmtDate(st.birthDate), st.sex]).filter(Boolean).join(' · ') || '—'),
       h('span', { class: 'muted' }, [pdate(st.date), st.desc].filter(Boolean).join(' · ') || 'Study'));
     head.onclick = () => { showStudy(st.series); closeSideNarrow(); };
@@ -672,13 +688,17 @@ function renderStudies() {
     head.ondragend = () => document.body.classList.remove('dragging-study');
     head.onkeydown = (e) => { if (e.key === 'Enter') head.click(); };
     const actions = priors.length ? h('div', { class: 'study-a' }, h('button', { class: 'btn sm', onclick: () => compareMenuFor(st) }, h('i', { html: icon('compare') }), `Compare (${priors.length} other)`)) : null;
-    studiesEl.append(h('div', { class: 'study', 'data-uid': st.uid }, head, g, actions));
+    const noteEl = note ? h('div', { class: 'study-note', role: 'button', tabindex: '0', 'data-tip': 'Case notes: click to read or edit', onclick: () => noteDialog(st) },
+      note.diagnosis ? h('div', { class: 'dx' }, h('span', { class: 'muted small' }, 'Diagnosis '), note.diagnosis) : null,
+      note.tags?.length ? h('div', { class: 'tags-row' }, ...note.tags.map((t) => h('span', { class: 'tag' }, t))) : null) : null;
+    studiesEl.append(h('div', { class: 'study', 'data-uid': st.uid }, head, noteEl, g, actions));
   }
   markShown(); updateEmptyHints(); renderSaved(); updateStatus();
 }
 function thumbFor(s: Series): HTMLElement {
   const c = thumbs.get(s.uid);
   if (c) return c;
+  if (s.kind === 'seg') return h('div', { class: 'ph seg' }, h('i', { html: icon('freehand') }), 'Outlines');
   if (s.kind !== 'image') return h('div', { class: 'ph' }, s.kind === 'sr' ? 'Report' : s.kind === 'pdf' ? 'PDF' : s.modality);
   const cv = h('canvas', { width: 128, height: 128, class: 'loading' }) as HTMLCanvasElement;
   thumbs.set(s.uid, cv);
@@ -752,6 +772,125 @@ function toggleFusion() {
   if (c.length) fuseInto(v, c[0]); else showToast('Fusion needs a PET (or NM) series from the same scan');
 }
 
+// ---------------- outlines (DICOM SEG) ----------------
+async function loadNewSegs() {
+  for (const s of lib.allSeries) {
+    if (s.kind !== 'seg' || segs.has(s.uid)) continue;
+    try { await loadSeg(s); } catch (e) { console.warn('SEG', e); }
+  }
+}
+segState.listeners.add(() => redrawAll());
+function toggleOutlines() { segState.show = !segState.show; segChanged(); showToast(segState.show ? 'Outlines shown' : 'Outlines hidden'); }
+function showSegment(sg: Segmentation, num: number) {
+  const seg = sg.segments.find((x) => x.num === num); if (!seg) return;
+  seg.visible = true; segState.show = true;
+  const c = segCentre(seg); if (!c) return;
+  exitMprIfNeeded();
+  let v = visible().find((x) => x.series && segsFor(x.series).includes(sg));
+  if (!v) {
+    const target = lib.allSeries.find((x) => x.kind === 'image' && (sg.refSeries.has(x.uid) || (!sg.refSeries.size && x.frameOfRef === sg.frameOfRef)));
+    if (!target) { showToast('Open the images these outlines belong to'); return; }
+    v = activeVp() ?? viewports[0]; v.setSeries(target);
+  }
+  goToPoint(v, c); activate(v); segChanged();
+}
+function segMenu(s: Series, anchor: HTMLElement) {
+  const sg = segs.get(s.uid);
+  if (!sg) { showToast('These outlines could not be read'); return; }
+  const r = anchor.getBoundingClientRect();
+  menuAt(r.right + 4, r.top, (m) => {
+    m.append(menuHead(sg.label));
+    for (const seg of sg.segments) {
+      const sw = h('span', { class: 'swatch', style: { background: `rgb(${seg.color.join(',')})` } });
+      const row = h('div', { class: 'seg-row' },
+        h('label', {}, h('input', { type: 'checkbox', checked: seg.visible || null, onchange: (e: Event) => { seg.visible = (e.target as HTMLInputElement).checked; segChanged(); } }), sw, h('span', {}, seg.label)),
+        h('span', { class: 'muted small' }, seg.ml >= 0.05 ? `${seg.ml < 10 ? seg.ml.toFixed(1) : Math.round(seg.ml)} ml` : ''),
+        h('button', { class: 'chip', onclick: () => showSegment(sg, seg.num) }, 'Go to'));
+      m.append(row);
+    }
+    m.append(h('hr'),
+      menuItem(segState.show ? 'Hide all outlines' : 'Show outlines', () => toggleOutlines(), { key: 'Shift+O', on: segState.show }),
+      menuItem('Filled', () => { segState.fill = !segState.fill; segChanged(); }, { on: segState.fill }));
+  });
+}
+
+// ---------------- lesion volume (semi-automatic region growing) ----------------
+const GROW_COLORS: [number, number, number][] = [[255, 128, 40], [255, 230, 70], [190, 120, 255], [60, 210, 255], [255, 110, 200]];
+let growN = 0;
+const growSegs = () => [...segs.values()].filter((x) => x.uid.startsWith('grow:'));
+function clearGrowths() { for (const g of growSegs()) segs.delete(g.uid); document.getElementById('grow-card')?.remove(); segChanged(); }
+async function growAt(v: Viewport, p: V3) {
+  const s = v.series; if (!s || s.kind !== 'image') return;
+  const why = canBuildVolume(s);
+  if (why) { showToast(`Lesion volume needs a CT or MRI stack: ${why.toLowerCase()}`, 'err'); return; }
+  let vol: Volume;
+  try { vol = await getVolume(s); } catch (e: any) { showToast(e.message, 'err'); return; }
+  const ctx = growContext(vol, p, 60);
+  if (!ctx) { showToast('Click inside the scan'); return; }
+  const n = ++growN;
+  const res = regionGrow(ctx, autoTolerance(ctx), `Lesion ${n}`, GROW_COLORS[(n - 1) % GROW_COLORS.length]);
+  segs.set(res.seg.uid, res.seg); segChanged();
+  growCard(res, ctx);
+}
+function growCard(first: GrowResult, ctx0: GrowContext) {
+  let ctx = ctx0;
+  const vol = ctx.vol;
+  document.getElementById('grow-card')?.remove();
+  let res = first;
+  const ct = vol.series.modality === 'CT';
+  const unit = ct ? ' HU' : '';
+  const maxTol = Math.round(ct ? 300 : 0.5 * (vol.max - vol.min));
+  const stats = h('div', { class: 'gc-stats' });
+  const warn = h('p', { class: 'gc-warn', hidden: true });
+  const slider = h('input', { type: 'range', min: String(Math.max(1, Math.round(maxTol / 100))), max: String(maxTol), value: String(Math.round(res.tol)), 'aria-label': 'Tolerance' }) as HTMLInputElement;
+  const tolLbl = h('span', { class: 'muted small' });
+  const size = h('input', { type: 'range', min: '5', max: String(MAX_RADIUS_MM * 2), step: '5', value: String(Math.round(res.maxRadius * 2)), 'aria-label': 'Maximum size' }) as HTMLInputElement;
+  const sizeLbl = h('span', { class: 'muted small' });
+  const fmt = (x: number) => (x < 10 ? x.toFixed(1) : String(Math.round(x)));
+  const show = () => {
+    stats.textContent = '';
+    stats.append(
+      h('div', {}, h('b', {}, `${fmt(res.ml)} ml`), h('span', { class: 'muted small' }, 'volume')),
+      h('div', {}, h('b', {}, `${Math.round(res.longAxial)} mm`), h('span', { class: 'muted small' }, 'longest in-plane')),
+      h('div', {}, h('b', {}, `${Math.round(res.height)} mm`), h('span', { class: 'muted small' }, 'through-plane')));
+    tolLbl.textContent = `${Math.round(res.mean)}${unit} ± ${Math.round(res.tol)}${unit}`;
+    sizeLbl.textContent = `up to ${Math.round(res.maxRadius * 2)} mm across`;
+    warn.hidden = !res.capped;
+    warn.textContent = 'It reached the edge of the search area. If the lesion is bigger than that, raise Max size; if the outline has spread into other tissue, lower the tolerance.';
+  };
+  let t = 0;
+  const regrow = () => {
+    clearTimeout(t);
+    t = window.setTimeout(() => {
+      if (Math.abs(+size.value / 2 - ctx.maxR) > 0.1) ctx = growContext(vol, res.seed, +size.value / 2) ?? ctx;
+      const r = regionGrow(ctx, +slider.value, res.seg.label, res.seg.segments[0].color);
+      segs.delete(res.seg.uid); res = r; segs.set(r.seg.uid, r.seg); segChanged(); show();
+    }, 120);
+  };
+  size.oninput = regrow;
+  slider.oninput = regrow;
+  const report = () => {
+    insertText(`${res.seg.label}: volume ${fmt(res.ml)} ml; longest in-plane diameter ${Math.round(res.longAxial)} mm; through-plane extent ${Math.round(res.height)} mm (semi-automatic region growing, ${Math.round(res.mean)}${unit} ± ${Math.round(res.tol)}${unit}).`);
+    openTab('notes');
+  };
+  const del = () => { segs.delete(res.seg.uid); segChanged(); card.remove(); };
+  const card = h('section', { id: 'grow-card', class: 'grow-card', 'aria-label': 'Lesion volume' },
+    h('header', {}, h('span', { class: 'swatch', style: { background: `rgb(${res.seg.segments[0].color.join(',')})` } }), h('b', {}, res.seg.label),
+      h('button', { class: 'ib', 'aria-label': 'Close', 'data-tip': 'Done (keeps the outline)', html: icon('close'), onclick: () => card.remove() })),
+    stats,
+    h('label', { class: 'gc-tol' }, h('span', {}, 'Tolerance'), slider, tolLbl),
+    h('label', { class: 'gc-tol' }, h('span', {}, 'Max size'), size, sizeLbl),
+    h('p', { class: 'muted small' }, 'Too small? Raise the tolerance. Spilling into other organs? Lower the tolerance or the maximum size. Scroll through every slice to check the outline.'),
+    warn,
+    h('div', { class: 'cc-row' },
+      h('button', { class: 'btn sm primary', onclick: report }, 'Add to report'),
+      h('button', { class: 'btn sm', onclick: del }, 'Delete'),
+      h('button', { class: 'btn sm', onclick: () => card.remove() }, 'Done')),
+    h('p', { class: 'cc-src' }, 'A semi-automatic estimate, not a diagnostic measurement.'));
+  $('main').append(card);
+  show();
+}
+
 // ---------------- teaching case library ----------------
 function caseLibrary() {
   const d = dialog('Teaching cases');
@@ -805,6 +944,8 @@ async function openCase(c: TeachingCase) {
     studies = lib.studies.filter((s) => s.patientId === casePid(c));
   }
   if (!studies.length) return;
+  for (const sg of segs.values()) if (sg.series.study.patientId === casePid(c)) for (const seg of sg.segments) seg.visible = true;
+  segState.show = false; segChanged();
   await hangCase(c, studies);
   caseCard(c);
 }
@@ -844,28 +985,241 @@ async function hangCase(c: TeachingCase, studies: Study[]) {
   app.syncScroll = true; relink(); updateToolbar(); updateStatus(); markShown();
   for (const [v, pet] of fuse) await fuseInto(v, pet, true);
 }
+const TARGET = /mass|tumou?r|lesion|glioma|nodule|neoplasm|cancer|carcinoma|metasta/i;
+/** Expert-outlined abnormalities for a case (from its SEG objects). */
+function caseTargets(c: TeachingCase): { sg: Segmentation; seg: Segment }[] {
+  const pid = casePid(c);
+  const out: { sg: Segmentation; seg: Segment }[] = [];
+  for (const sg of segs.values()) if (sg.series.study.patientId === pid) for (const seg of sg.segments) if (TARGET.test(seg.label)) out.push({ sg, seg });
+  return out;
+}
+function setOutlines(on: boolean) { segState.show = on; segChanged(); }
+function endQuiz() { app.pick = null; document.body.classList.remove('picking'); }
 function caseCard(c: TeachingCase) {
   document.getElementById('case-card')?.remove();
+  endQuiz();
+  const targets = caseTargets(c);
   const findings = h('div', { class: 'cc-find', hidden: true },
-    h('b', {}, 'Findings'), h('ul', {}, ...c.findings.map((f) => h('li', {}, f))));
+    h('b', {}, 'Findings'), h('ul', {}, ...c.findings.map((f) => h('li', {}, f))),
+    targets.length ? h('p', { class: 'muted small' }, 'Expert outlines are shown in colour (Shift+O to hide). Click the outlines tile in the study browser to jump to each one.') : null);
   const reveal = h('button', { class: 'btn sm primary' }, 'Reveal findings');
-  reveal.onclick = () => { findings.hidden = !findings.hidden; reveal.textContent = findings.hidden ? 'Reveal findings' : 'Hide findings'; };
+  const setReveal = (on: boolean) => {
+    findings.hidden = !on; reveal.textContent = on ? 'Hide findings' : 'Reveal findings';
+    if (targets.length) setOutlines(on);
+  };
+  reveal.onclick = () => { endQuiz(); quizBox.hidden = true; setReveal(findings.hidden); };
+  // ---- quiz: find the abnormality ----
+  const quizBox = h('div', { class: 'cc-quiz', hidden: true });
+  const quizBtn = h('button', { class: 'btn sm' }, 'Quiz me');
+  quizBtn.hidden = !targets.length;
+  quizBtn.onclick = () => startQuiz();
+  function startQuiz() {
+    setReveal(false);
+    card.classList.remove('min');
+    card.querySelector('details')?.removeAttribute('open');
+    const found = new Set<Segment>();
+    let misses = 0;
+    const status = h('p', {});
+    const tries = h('p', { class: 'muted small' });
+    const giveUp = h('button', { class: 'btn sm' }, 'Show me');
+    const stop = h('button', { class: 'btn sm' }, 'Stop quiz');
+    const update = () => {
+      status.textContent = targets.length === 1
+        ? 'Scroll through the scan (mouse wheel) and click on the main abnormality.'
+        : `Find and click on each abnormality: ${found.size} of ${targets.length} found.`;
+      tries.textContent = misses ? `${misses} click${misses === 1 ? '' : 's'} off target.` : '';
+    };
+    const finish = (won: boolean) => {
+      endQuiz();
+      quizBox.textContent = '';
+      quizBox.append(h('p', { class: 'cc-result' + (won ? ' ok' : '') }, won ? (misses ? `Found it, with ${misses} miss${misses === 1 ? '' : 'es'}. Well done.` : 'Found first time. Well done!') : `You found ${found.size} of ${targets.length}. The outlines show where to look.`),
+        h('button', { class: 'btn sm', onclick: () => startQuiz() }, 'Try again'));
+      setReveal(true);
+    };
+    giveUp.onclick = () => { const t = targets.find((x) => !found.has(x.seg)) ?? targets[0]; finish(false); showSegment(t.sg, t.seg.num); };
+    stop.onclick = () => { endQuiz(); quizBox.hidden = true; };
+    quizBox.textContent = '';
+    quizBox.append(h('b', {}, 'Quiz'), status, tries, h('div', { class: 'cc-row' }, giveUp, stop));
+    quizBox.hidden = false;
+    update();
+    document.body.classList.add('picking');
+    app.pick = (v: Viewport, p: V3) => {
+      const slab = Math.max(1, (v.img?.tol ?? 1) + 0.5);
+      let hit: { sg: Segmentation; seg: Segment } | null = null, near = Infinity;
+      for (const t of targets) {
+        const d = distanceTo(t.seg, p, Math.max(slab, t.sg.thickness / 2 + 0.5), 25);
+        if (d <= 4 && !found.has(t.seg)) { hit = t; break; }
+        if (d < near) near = d;
+      }
+      if (hit) {
+        found.add(hit.seg);
+        // show the one just found
+        for (const t of targets) t.seg.visible = found.has(t.seg);
+        setOutlines(true);
+        if (found.size === targets.length) { for (const t of targets) t.seg.visible = true; finish(true); return; }
+        showToast(`Yes! ${hit.seg.label}. ${targets.length - found.size} more to find.`, 'ok');
+        update(); return;
+      }
+      misses++;
+      showToast(near < 25 ? `Close: about ${Math.round(near)} mm away. Try again.` : 'Not there. Keep looking (scroll with the mouse wheel).', 'err');
+      update();
+    };
+    showToast('Quiz: scroll to the abnormality and click on it');
+  }
   const body = h('div', { class: 'cc-body' },
     h('p', {}, h('b', {}, 'History  '), c.history),
     h('details', { class: 'cc-look', open: true }, h('summary', {}, 'How to explore'), h('ul', {}, ...c.look.map((f) => h('li', {}, f)))),
+    quizBox,
     findings,
-    h('div', { class: 'cc-row' }, reveal),
+    h('div', { class: 'cc-row' }, reveal, quizBtn),
     h('p', { class: 'cc-src' }, `${c.source}. ${c.changes} Licence ${c.licence}. DOI ${c.doi}`));
   const min = h('button', { class: 'ib', 'aria-label': 'Minimise', 'data-tip': 'Minimise', html: icon('list') });
   const x = h('button', { class: 'ib', 'aria-label': 'Close case notes', 'data-tip': 'Close', html: icon('close') });
   const card = h('section', { id: 'case-card', class: 'case-card', 'aria-label': 'Case notes' },
     h('header', {}, h('span', { class: 'badge-mod' }, c.modality), h('b', {}, c.title), min, x), body);
   min.onclick = () => card.classList.toggle('min');
-  x.onclick = () => card.remove();
+  x.onclick = () => { endQuiz(); card.remove(); };
   $('main').append(card);
-  // tuck the notes away once the user starts working on the images
-  const tuck = (e: Event) => { if (!card.contains(e.target as Node) && (e.target as HTMLElement).closest?.('.vp')) { card.classList.add('min'); card.querySelector('details')?.removeAttribute('open'); document.removeEventListener('pointerdown', tuck, true); } };
+  // tuck the notes away once the user starts working on the images (not during a quiz)
+  const tuck = (e: Event) => { if (app.pick) return; if (!card.contains(e.target as Node) && (e.target as HTMLElement).closest?.('.vp')) { card.classList.add('min'); card.querySelector('details')?.removeAttribute('open'); document.removeEventListener('pointerdown', tuck, true); } };
   setTimeout(() => document.addEventListener('pointerdown', tuck, true), 300);
+}
+
+// ---------------- your own cases: notes, diagnosis, export ----------------
+function noteDialog(st: Study) {
+  const n: CaseNote = getNote(st.uid) ?? {};
+  const d = dialog('Case notes');
+  const field = (label: string, value: string | undefined, multi: boolean, ph: string) => {
+    const el = multi ? h('textarea', { class: 'inp', rows: '3', placeholder: ph }) as HTMLTextAreaElement : h('input', { class: 'inp', placeholder: ph }) as HTMLInputElement;
+    el.value = value ?? '';
+    d.body.append(h('label', { class: 'fld' }, h('span', {}, label), el));
+    return el;
+  };
+  d.body.append(h('p', { class: 'muted small' }, `${pname(st)}${st.date ? ' · ' + pdate(st.date) : ''}${st.desc ? ' · ' + st.desc : ''}. Saved in this browser only. Use Export to share the case with its notes.`));
+  const title = field('Case title', n.title, false, 'e.g. Renal cell carcinoma, upper pole');
+  const dx = field('Diagnosis', n.diagnosis, false, 'Final or working diagnosis');
+  const hist = field('Clinical history', n.history, true, 'Age, symptoms, the question asked');
+  const find = field('Findings', n.findings, true, 'What the images show, and where');
+  const teach = field('Teaching points', n.teaching, true, 'What to remember from this case');
+  const tags = field('Tags', (n.tags ?? []).join(', '), false, 'Comma-separated, e.g. renal, CT, oncology');
+  const known = allTags();
+  if (known.length) {
+    const chips = h('div', { class: 'chips' }, ...known.slice(0, 24).map((t) => h('button', { class: 'chip', type: 'button', onclick: () => { const cur = parseTags(tags.value); if (!cur.includes(t)) tags.value = [...cur, t].join(', '); } }, t)));
+    d.body.append(chips);
+  }
+  const collect = (): CaseNote => ({ title: title.value.trim(), diagnosis: dx.value.trim(), history: hist.value.trim(), findings: find.value.trim(), teaching: teach.value.trim(), tags: parseTags(tags.value) });
+  const save = () => { setNote(st.uid, collect()); renderStudies(); };
+  d.foot.append(
+    h('button', { class: 'btn', onclick: () => { if (!getNote(st.uid) || confirm2('Delete the notes for this case?')) { setNote(st.uid, null); renderStudies(); d.close(); } } }, 'Delete notes'),
+    h('span', { class: 'grow' }),
+    h('button', { class: 'btn', onclick: () => { save(); d.close(); exportCaseDialog(st); } }, 'Export case…'),
+    h('button', { class: 'btn primary', onclick: () => { save(); d.close(); showToast('Case notes saved', 'ok'); } }, 'Save'));
+  setTimeout(() => (n.title ? dx : title).focus());
+}
+function exportCaseDialog(st: Study) {
+  const d = dialog('Export case', { narrow: true });
+  const anon = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
+  d.body.append(
+    h('p', {}, 'Saves this study’s images and your case notes as one ZIP. Opening the ZIP in Lightbox brings the notes back.'),
+    h('label', { class: 'chk' }, anon, h('span', {}, 'Anonymise first (recommended before sharing): removes names, IDs and other identifying details, and shifts dates.')),
+    h('p', { class: 'muted small' }, 'Text burned into the pixels (common on ultrasound and scanned documents) is not removed. Check the images, or use Anonymise from the toolbar to black out areas.'));
+  d.foot.append(h('button', { class: 'btn', onclick: d.close }, 'Cancel'), h('button', { class: 'btn primary', onclick: () => { d.close(); exportCase(st, anon.checked); } }, 'Export'));
+}
+async function exportCase(st: Study, anon: boolean) {
+  const note = getNote(st.uid) ?? {};
+  const slug = (note.title || note.diagnosis || st.desc || 'case').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'case';
+  const files: Record<string, Uint8Array> = {};
+  let uid = st.uid;
+  try {
+    if (anon) {
+      const opt = { ...defaultOptions(), patientName: `CASE^${slug.toUpperCase().slice(0, 20)}`, patientId: `CASE-${Math.random().toString(36).slice(2, 8).toUpperCase()}` };
+      const r = await anonymiseSeries(st.series, opt, (a, b) => showProgress(a / b, `Anonymising ${a} of ${b}`));
+      for (const f of r.files) files[f.path] = f.bytes;
+      uid = '';
+    } else {
+      let k = 0;
+      for (const s of st.series) for (const inst of s.instances) files[`${String(s.number).padStart(3, '0')}_${(s.desc || s.modality).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 30)}/IM${String(++k).padStart(5, '0')}.dcm`] = inst.file.raw;
+    }
+  } catch (e: any) { hideProgress(); showToast(`Export failed: ${e?.message ?? e}`, 'err'); return; }
+  hideProgress();
+  const cf: CaseFile = { lightboxCase: 1, studies: [{ uid, note }] };
+  files[CASE_JSON] = new TextEncoder().encode(JSON.stringify(cf, null, 2));
+  await saveFile(`${slug}.zip`, zipSync(files, { level: 0 }), 'application/zip');
+  showToast(anon ? 'Anonymised case saved with your notes' : 'Case saved with your notes', 'ok');
+}
+let importedNotes: CaseFile['studies'] = [];
+function applyImportedNotes(fresh: Study[]) {
+  if (!importedNotes.length) return;
+  let n = 0;
+  for (const it of importedNotes) {
+    const st = lib.studies.find((s) => s.uid === it.uid) ?? (fresh.length === 1 ? fresh[0] : null);
+    if (st && !getNote(st.uid)) { setNote(st.uid, it.note); n++; }
+  }
+  importedNotes = [];
+  if (n) { renderStudies(); showToast(`Case notes imported for ${n} stud${n === 1 ? 'y' : 'ies'}`, 'ok'); }
+}
+
+// ---------------- saved hanging protocols ----------------
+function saveProtocolDialog() {
+  const v = activeVp(); const st = v?.series?.study;
+  if (!st || app.mpr) { showToast('Arrange a study the way you like it first'); return; }
+  const d = dialog('Save layout for this kind of study', { narrow: true });
+  const mod = mainModality(st);
+  const w = descWords(st.desc);
+  const name = h('input', { class: 'inp', value: (st.desc.toUpperCase().startsWith(mod) ? st.desc : `${mod} ${st.desc}`).trim() }) as HTMLInputElement;
+  const boxes = w.map((x) => { const c = h('input', { type: 'checkbox', checked: true, value: x }) as HTMLInputElement; return [c, h('label', { class: 'chip-chk' }, c, x)] as const; });
+  d.body.append(
+    h('p', {}, `Next time you open a ${mod} study${w.length ? ' whose description includes the ticked words' : ''}, it will open in this ${rows} × ${cols} layout with the same series and windows.`),
+    h('label', { class: 'fld' }, h('span', {}, 'Name'), name),
+    ...(w.length ? [h('div', { class: 'chips' }, ...boxes.map((b) => b[1]))] : []));
+  d.foot.append(h('button', { class: 'btn', onclick: d.close }, 'Cancel'), h('button', {
+    class: 'btn primary', onclick: () => {
+      const panes = visible().map((x) => (x.series && x.mode === 'stack' ? { desc: x.series.desc, modality: x.series.modality, ww: x.wlSet ? x.ww : undefined, wc: x.wlSet ? x.wc : undefined, invert: x.invert || undefined, cmap: x.cmap !== 'grey' ? x.cmap : undefined } : { desc: '', modality: '' }));
+      const p: Protocol = { id: Math.random().toString(36).slice(2), name: name.value.trim() || 'My layout', modality: mod, words: boxes.filter((b) => b[0].checked).map((b) => b[0].value), rows, cols, panes };
+      const list = loadProtocols().filter((q) => !(q.modality === p.modality && q.words.join() === p.words.join()));
+      saveProtocols([...list, p]); d.close(); showToast(`Saved “${p.name}”. Matching studies will open this way.`, 'ok');
+    },
+  }, 'Save'));
+}
+function protocolsDialog() {
+  const d = dialog('Saved layouts', { narrow: true });
+  const draw = () => {
+    d.body.textContent = '';
+    const list = loadProtocols();
+    if (!list.length) d.body.append(h('p', { class: 'muted' }, 'None yet. Arrange a study, then choose Layout → Save layout for this kind of study.'));
+    for (const p of list) d.body.append(h('div', { class: 'proto-row' },
+      h('div', {}, h('b', {}, p.name), h('div', { class: 'muted small' }, `${p.modality}${p.words.length ? ' · “' + p.words.join(' ') + '”' : ''} · ${p.rows} × ${p.cols}`)),
+      h('button', { class: 'btn sm', 'aria-label': 'Delete', html: icon('trash'), onclick: () => { saveProtocols(loadProtocols().filter((q) => q.id !== p.id)); draw(); } })));
+  };
+  draw();
+  d.foot.append(h('button', { class: 'btn primary', onclick: d.close }, 'Done'));
+}
+/** Hang a study by a saved protocol. Returns false when none applies. */
+function applyProtocol(st: Study): boolean {
+  const p = protocolFor(st); if (!p) return false;
+  const list = st.series.filter((s) => s.kind === 'image');
+  if (!list.length) return false;
+  saved = null; setLayout(p.rows, p.cols);
+  const used = new Set<Series>();
+  p.panes.slice(0, p.rows * p.cols).forEach((pp, i) => {
+    const v = viewports[i];
+    const s = pp.desc || pp.modality ? seriesForPane(pp, list, used) : undefined;
+    if (!s) { v.clear(); return; }
+    used.add(s); v.setSeries(s);
+    if (pp.ww != null && pp.wc != null) { v.ww = pp.ww; v.wc = pp.wc; v.wlSet = true; }
+    if (pp.invert) v.invert = true;
+    if (pp.cmap) v.cmap = pp.cmap;
+    v.draw();
+  });
+  activate(viewports[0]);
+  showToast(`Opened with your layout “${p.name}”`);
+  return true;
+}
+
+// ---------------- presenting ----------------
+function present() {
+  togglePresent($('main'), () => { setTimeout(() => viewports.forEach((v) => v.resize?.()), 50); });
+  setTimeout(() => viewports.forEach((v) => v.resize?.()), 300);
 }
 
 // ---------------- comparison (priors) ----------------
@@ -992,13 +1346,13 @@ async function persist(files: DicomFile[]) {
 
 function worklist() {
   const d = dialog('Study list');
-  const q = h('input', { class: 'inp', type: 'search', placeholder: 'Search name, ID, date, description, modality…', 'aria-label': 'Search studies' }) as HTMLInputElement;
+  const q = h('input', { class: 'inp', type: 'search', placeholder: 'Search name, ID, date, description, diagnosis, tags…', 'aria-label': 'Search studies' }) as HTMLInputElement;
   const info = h('span', { class: 'muted small' });
   const body = h('tbody');
   let sortKey: string = 'date', asc = false;
-  const cols: [string, string][] = [['patientName', 'Patient'], ['patientId', 'ID'], ['birthDate', 'Born'], ['date', 'Study date'], ['modalities', 'Mod.'], ['desc', 'Description'], ['files', 'Images'], ['where', 'Status']];
+  const cols: [string, string][] = [['patientName', 'Patient'], ['patientId', 'ID'], ['birthDate', 'Born'], ['date', 'Study date'], ['modalities', 'Mod.'], ['desc', 'Description'], ['dx', 'Diagnosis / tags'], ['files', 'Images'], ['where', 'Status']];
   const headRow = h('tr', {}, ...cols.map(([k, l]) => { const th = h('th', { class: 'sortable', 'aria-sort': 'none' }, l); th.onclick = () => { asc = sortKey === k ? !asc : true; sortKey = k; draw(); }; return th; }), h('th', {}, ''));
-  type Row = { uid: string; patientName: string; patientId: string; birthDate: string; date: string; modalities: string; desc: string; files: number; open: boolean; kept: boolean; bytes: number };
+  type Row = { dx?: string; uid: string; patientName: string; patientId: string; birthDate: string; date: string; modalities: string; desc: string; files: number; open: boolean; kept: boolean; bytes: number };
   const rowsAll = (): Row[] => {
     const m = new Map<string, Row>();
     for (const s of savedList) m.set(s.uid, { uid: s.uid, patientName: s.patientName, patientId: s.patientId, birthDate: s.birthDate, date: s.date, modalities: s.modalities.join('/'), desc: s.desc, files: s.files, open: false, kept: true, bytes: s.bytes });
@@ -1007,12 +1361,13 @@ function worklist() {
       const files = s.series.reduce((n, x) => n + x.instances.length, 0);
       m.set(s.uid, { uid: s.uid, patientName: s.patientName, patientId: s.patientId, birthDate: s.birthDate, date: s.date, modalities: [...new Set(s.series.map((x) => x.modality))].join('/'), desc: s.desc, files: Math.max(files, r?.files ?? 0), open: true, kept: !!r, bytes: r?.bytes ?? 0 });
     }
+    for (const r of m.values()) { const n = getNote(r.uid); r.dx = n ? [n.diagnosis || n.title, ...(n.tags ?? []).map((t) => '#' + t)].filter(Boolean).join(' ') : ''; }
     return [...m.values()];
   };
   const draw = () => {
     const t = q.value.trim().toLowerCase();
     const all = rowsAll();
-    let list = all.filter((r) => !t || [fmtPN(r.patientName), r.patientId, fmtDate(r.date), r.date, r.desc, r.modalities].join(' ').toLowerCase().includes(t));
+    let list = all.filter((r) => !t || [fmtPN(r.patientName), r.patientId, fmtDate(r.date), r.date, r.desc, r.modalities, noteText(r.uid)].join(' ').toLowerCase().includes(t));
     list = list.sort((a, b) => { const x = (a as any)[sortKey === 'where' ? 'open' : sortKey], y = (b as any)[sortKey === 'where' ? 'open' : sortKey]; return (x > y ? 1 : x < y ? -1 : 0) * (asc ? 1 : -1); });
     headRow.querySelectorAll('th').forEach((th, i) => th.setAttribute('aria-sort', cols[i]?.[0] === sortKey ? (asc ? 'ascending' : 'descending') : 'none'));
     body.textContent = '';
@@ -1026,13 +1381,13 @@ function worklist() {
       };
       const tr = h('tr', { class: r.open ? 'is-open' : '' },
         h('td', {}, h('b', {}, pname(r))), h('td', {}, app.hidePHI ? '' : r.patientId), h('td', {}, pdate(r.birthDate)), h('td', {}, pdate(r.date)),
-        h('td', {}, r.modalities), h('td', {}, r.desc), h('td', { class: 'num' }, String(r.files)),
+        h('td', {}, r.modalities), h('td', {}, r.desc), h('td', { class: 'dx' }, r.dx ?? ''), h('td', { class: 'num' }, String(r.files)),
         h('td', {}, h('span', { class: 'pill' + (r.open ? ' on' : '') }, r.open ? 'Open' : 'Kept'), r.kept && r.open ? h('span', { class: 'pill' }, 'Kept') : null),
         h('td', { class: 'acts' }, open, del));
       tr.ondblclick = () => { d.close(); openSaved(r.uid); };
       body.append(tr);
     }
-    if (!list.length) body.append(h('tr', {}, h('td', { colspan: '9', class: 'muted' }, all.length ? 'No studies match.' : 'No studies yet. Open some DICOM files and they will be listed here.')));
+    if (!list.length) body.append(h('tr', {}, h('td', { colspan: '10', class: 'muted' }, all.length ? 'No studies match.' : 'No studies yet. Open some DICOM files and they will be listed here.')));
     const bytes = all.reduce((n, r) => n + (r.kept ? r.bytes : 0), 0);
     info.textContent = `${all.length} stud${all.length === 1 ? 'y' : 'ies'} · ${all.filter((r) => r.kept).length} kept on this computer (${fmtBytes(bytes)})`;
   };
@@ -1125,7 +1480,7 @@ $('btn-cases').dataset.tip = 'Real teaching cases';
 $('btn-cases').onclick = () => caseLibrary();
 
 // ---------------- status bar ----------------
-const TOOL_NAME: Record<string, string> = { freehand: 'Freehand ROI', calibrate: 'Calibrate', wl: 'Window/level', pan: 'Pan', zoom: 'Zoom', scroll: 'Scroll', magnify: 'Loupe', length: 'Length', angle: 'Angle', cobb: 'Cobb angle', ellipse: 'Ellipse', rect: 'Rectangle', probe: 'Point value', arrow: 'Arrow', text: 'Text', crosshair: 'Crosshair' };
+const TOOL_NAME: Record<string, string> = { freehand: 'Freehand ROI', calibrate: 'Calibrate', grow: 'Lesion volume: click inside a lesion', wl: 'Window/level', pan: 'Pan', zoom: 'Zoom', scroll: 'Scroll', magnify: 'Loupe', length: 'Length', angle: 'Angle', cobb: 'Cobb angle', ellipse: 'Ellipse', rect: 'Rectangle', probe: 'Point value', arrow: 'Arrow', text: 'Text', crosshair: 'Crosshair' };
 function updateStatus() {
   $('st-mouse').innerHTML = `<i>${icon('mouse')}</i><b>Left</b> ${TOOL_NAME[app.tool] ?? app.tool}<b>Right</b> ${app.tool === 'wl' ? 'Zoom' : 'Window'} · click for menu<b>Middle</b> Pan<b>Wheel</b> Slices`;
   const st = activeVp()?.series?.study;
@@ -1157,6 +1512,8 @@ async function expand(items: Buf[]): Promise<Buf[]> {
     if (b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04) {
       const entries = await new Promise<Record<string, Uint8Array>>((res, rej) => unzip(b, (err, d) => (err ? rej(err) : res(d))));
       out.push(...await expand(Object.entries(entries).filter(([n, d]) => !n.endsWith('/') && d.byteLength > 0 && !n.includes('__MACOSX')).map(([n, d]) => ({ name: n, bytes: d }))));
+    } else if (isCaseJson(it.name)) {
+      try { const j = JSON.parse(new TextDecoder().decode(b)) as CaseFile; if (j?.lightboxCase === 1 && Array.isArray(j.studies)) importedNotes.push(...j.studies); } catch { /* not ours */ }
     } else out.push(it);
   }
   return out;
@@ -1189,18 +1546,22 @@ async function loadBuffers(raw: Buf[], label?: string, fromStore = false, show =
   }
   hideProgress();
   renderStudies();
+  await loadNewSegs();
   const parts = [`${label ?? 'Opened'} ${added} file${added === 1 ? '' : 's'}`];
   if (dup) parts.push(`${dup} already open`);
   if (skipped) parts.push(`${skipped} not DICOM`);
   showToast(parts.join(' · '), added ? 'ok' : 'err');
   const freshStudies = lib.studies.filter((s) => !before.has(s.uid));
+  applyImportedNotes(freshStudies);
   if (freshStudies.length && show) showStudy(freshStudies[0].series);
   if (!fromStore) persist(fresh);
   return freshStudies;
 }
 /** Hanging protocol: main series first (scouts/localisers and documents last), layout sized to the study. */
-function showStudy(series: Series[]) {
+function showStudy(series: Series[], useProtocol = true) {
   exitMprIfNeeded();
+  const st0 = series[0]?.study;
+  if (useProtocol && st0 && series.length === st0.series.length && applyProtocol(st0)) { updateEmptyHints(); markShown(); loadNotes(); updateStatus(); return; }
   const img = series.filter((s) => s.kind === 'image');
   const big = Math.max(0, ...img.map((s) => s.images.length));
   const isScout = (s: Series) => /scout|locali[sz]er|topogram|survey|surview/i.test(s.desc) || (big >= 20 && s.images.length <= 3 && s.modality !== 'CR' && s.modality !== 'DX');
@@ -1394,6 +1755,14 @@ function commands(): Cmd[] {
     { label: 'Teaching cases (real scans)', run: () => caseLibrary() },
     ...CASES.map((c) => ({ label: `Case: ${c.title}`, run: () => openCase(c) })),
     { label: 'Fuse PET with CT (toggle)', key: 'U', run: () => toggleFusion() },
+    { label: 'Show / hide outlines (segmentations)', key: 'Shift+O', run: () => toggleOutlines() },
+    { label: 'Lesion volume (click inside a lesion)', key: 'Q', run: () => setTool('grow') },
+    { label: 'Delete lesion volume outlines', run: () => clearGrowths() },
+    { label: 'Presenting mode (laser pointer, pen)', key: 'Shift+P', run: () => present() },
+    { label: 'Case notes and diagnosis for this study', run: () => { const st = activeVp()?.series?.study; if (st) noteDialog(st); else showToast('Show a study first'); } },
+    { label: 'Export case with notes (ZIP)', run: () => { const st = activeVp()?.series?.study; if (st) exportCaseDialog(st); else showToast('Show a study first'); } },
+    { label: 'Save layout for this kind of study', run: () => saveProtocolDialog() },
+    { label: 'Saved layouts', run: () => protocolsDialog() },
     { label: 'Teaching mode (hide patient details)', key: 'Y', run: () => toggleTeaching() },
     { label: 'Star as key image', key: '*', run: () => { const v = activeVp(); if (v) toggleKey(v); } },
     { label: 'Key images slideshow', run: () => $('keys-show').click() },
@@ -1475,7 +1844,7 @@ function welcome() {
 }
 
 // ---------------- keyboard ----------------
-const KEYTOOLS: Record<string, Tool> = { w: 'wl', p: 'pan', z: 'zoom', s: 'scroll', m: 'magnify', l: 'length', a: 'angle', c: 'cobb', e: 'ellipse', r: 'rect', v: 'probe', x: 'crosshair' };
+const KEYTOOLS: Record<string, Tool> = { w: 'wl', p: 'pan', z: 'zoom', s: 'scroll', m: 'magnify', l: 'length', a: 'angle', c: 'cobb', e: 'ellipse', r: 'rect', v: 'probe', x: 'crosshair', q: 'grow' };
 function stepSeries(d: number) {
   const v = activeVp();
   if (!v?.series || app.mpr) return;
@@ -1497,6 +1866,7 @@ document.addEventListener('keydown', (e) => {
   if (mod || e.altKey) return;
   const lk = k.toLowerCase();
   if (e.shiftKey && lk === 'm') { toggleMpr(); return; }
+  if (e.shiftKey && lk === 'p') { present(); return; }
   if (KEYTOOLS[lk] && !e.shiftKey) { setTool(KEYTOOLS[lk]); return; }
   switch (k) {
     case 'ArrowUp': v?.scrollBy(-1); e.preventDefault(); break;
@@ -1514,7 +1884,7 @@ document.addEventListener('keydown', (e) => {
     case 'h': case 'H': withVp((x) => { x.flipH = !x.flipH; x.draw(); }); break;
     case 'j': case 'J': withVp((x) => { x.flipV = !x.flipV; x.draw(); }); break;
     case 'f': case 'F': withVp((x) => x.resetView()); break;
-    case 'o': case 'O': app.overlays = !app.overlays; savePrefs(); redrawAll(); break;
+    case 'o': case 'O': if (e.shiftKey) toggleOutlines(); else { app.overlays = !app.overlays; savePrefs(); redrawAll(); } break;
     case 'g': case 'G': app.refLines = !app.refLines; savePrefs(); redrawAll(); showToast(app.refLines ? 'Reference lines on' : 'Reference lines off'); break;
     case 'k': case 'K': toggleLink(); break;
     case 'b': case 'B': toggleSide(); break;
@@ -1531,7 +1901,7 @@ document.addEventListener('keydown', (e) => {
     case 'Enter': if (v) toggleMax(v); break;
     case 'Tab': { e.preventDefault(); const vis = visible().filter((x) => !x.root.classList.contains('max-hidden')); const i = vis.indexOf(v!); activate(vis[(i + (e.shiftKey ? vis.length - 1 : 1)) % vis.length]); break; }
     case 'Delete': case 'Backspace': if (v?.selected) { annotations.remove(v.selected); v.selected = null; } break;
-    case 'Escape': for (const x of viewports) { x.cancelDraft(); x.selected = null; x.draw(); } closeMenu(); break;
+    case 'Escape': if (app.pick) { endQuiz(); showToast('Quiz paused'); } for (const x of viewports) { x.cancelDraft(); x.selected = null; x.draw(); } closeMenu(); break;
     default:
       if (k === '9') autoContrast();
       else if (/^[0-8]$/.test(k)) applyPreset(k);

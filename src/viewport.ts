@@ -6,6 +6,7 @@ import { app, Tool, matchPreset } from './state';
 import { resample, volumeCenter, toVoxel, Volume } from './volume';
 import { Ann, AnnKind, POINTS_NEEDED, annotations, newId } from './annotations';
 import { T } from './dicom/dict';
+import { segsFor, frameCanvas, segState } from './seg';
 
 /** Colour maps applied to greyscale images (index 0–255 -> RGB). */
 export const CMAPS: Record<string, [number, number, number, number][] | null> = {
@@ -102,6 +103,7 @@ export class Viewport {
   oncontext: (vp: Viewport, clientX: number, clientY: number, annId: string | null) => void = () => {};
   onseriesmenu: (vp: Viewport, anchor: HTMLElement) => void = () => {};
   oncine: (vp: Viewport) => void = () => {};
+  ongrow: (vp: Viewport, p: V3) => void = () => {};
   // viewport chrome
   head = el('div', 'vp-head');
   seriesBtn = el('button', 'vh-series') as HTMLButtonElement;
@@ -239,6 +241,7 @@ export class Viewport {
     if (s.images.length < 20 && index == null) this.index = 0;
     this.wlSet = false; this.resetView(false);
     this.offKey = ''; this.img = undefined; this.error = '';
+    this.fps = nativeFps(s) ?? 15;
     if (this.mode === 'doc') this.showDoc();
     this.render();
     this.onchange(this);
@@ -535,12 +538,41 @@ export class Viewport {
     g.imageSmoothingQuality = 'high';
     g.drawImage(this.off, 0, 0);
     if (this.fusion) this.drawFusion(M);
+    if (this.mode === 'stack') this.drawSegs(M);
     g.setTransform(1, 0, 0, 1, 0, 0);
     this.drawRefLines();
     this.drawAnnotations();
     this.drawScale();
     this.drawColorBar();
     if (this.loupe) this.drawLoupe();
+  }
+
+  /** Expert / AI outlines (DICOM SEG) on this slice. */
+  private drawSegs(M: DOMMatrix) {
+    const im = this.img!, s = this.series;
+    if (!im.geo || !s) return;
+    // your own lesion-volume outlines stay visible when expert outlines are hidden
+    const list = segsFor(s).filter((sg) => segState.show || sg.uid.startsWith('grow:'));
+    if (!list.length) return;
+    const g = this.g, n = im.geo.n;
+    const slab = Math.max(im.tol, 0.5);
+    for (const sg of list) {
+      if (Math.abs(dot(sg.normal, n)) < 0.99) continue;
+      const tol = Math.max(slab, sg.thickness / 2) + 0.01;
+      for (const seg of sg.segments) {
+        if (!seg.visible) continue;
+        for (const f of seg.frames) {
+          if (Math.abs(dot(sub(f.origin, im.geo.origin), n)) > tol) continue;
+          const a = dot(f.row, im.geo.u) * f.sp[0] / im.sx, b = dot(f.row, im.geo.v) * f.sp[0] / im.sy;
+          const c = dot(f.col, im.geo.u) * f.sp[1] / im.sx, d = dot(f.col, im.geo.v) * f.sp[1] / im.sy;
+          const p0: V3 = [f.origin[0] - (f.row[0] * f.sp[0] + f.col[0] * f.sp[1]) / 2, f.origin[1] - (f.row[1] * f.sp[0] + f.col[1] * f.sp[1]) / 2, f.origin[2] - (f.row[2] * f.sp[0] + f.col[2] * f.sp[1]) / 2];
+          const [e, ff] = this.patientToImg(p0);
+          g.setTransform(M.multiply(new DOMMatrix([a, b, c, d, e, ff])));
+          g.imageSmoothingEnabled = false;
+          g.drawImage(frameCanvas(f, seg.color, segState.fill), 0, 0);
+        }
+      }
+    }
   }
 
   private drawFusion(M: DOMMatrix) {
@@ -887,6 +919,7 @@ export class Viewport {
       if (v != null) lines.push(`(${Math.floor(x)}, ${Math.floor(y)}) ${typeof v === 'number' ? round(v) + ((this.img?.image ?? s.images[0])?.units ? ' ' + (this.img?.image ?? s.images[0])!.units : s.modality === 'CT' ? ' HU' : '') : v}`);
     }
     if (this.fusion) lines.push(`Fused: ${this.fusion.vol.series.modality} 0–${this.fusion.max}${(this.fusion.vol.series.images[0]?.units === 'SUV') ? ' SUV' : ''} · ${Math.round(this.fusion.alpha * 100)}%`);
+    if (this.mode === 'stack') for (const sg of segsFor(s).filter((x) => segState.show || x.uid.startsWith('grow:'))) for (const seg of sg.segments) if (seg.visible) lines.push(`■ ${seg.label}${seg.ml >= 0.05 ? ` · ${seg.ml < 10 ? seg.ml.toFixed(1) : Math.round(seg.ml)} ml` : ''}`);
     if (this.cineTimer) lines.push(`Cine ${this.fps} fps`);
     C.bl.textContent = lines.join('\n');
     const pre = im && !im.color && s.modality === 'CT' ? matchPreset(this.ww, this.wc)?.name : '';
@@ -936,8 +969,6 @@ export class Viewport {
   playCine(on = !this.cineTimer) {
     this.stopCine();
     if (!on || this.mode !== 'stack') { this.draw(); return; }
-    const ft = this.series!.instances[0]?.ds.num(T.FrameTime);
-    if (isFinite(ft) && ft > 0 && this.series!.instances.length === 1) this.fps = Math.round(1000 / ft);
     const tick = () => {
       const c = this.series!.images.length;
       this.index = (this.index + 1) % c; this.render(); redrawOthers(this);
@@ -970,6 +1001,12 @@ export class Viewport {
       }
       if (!this.img) return;
       const [x, y] = pos(e);
+      if (e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey && this.mode === 'stack' && (app.pick || app.tool === 'grow')) {
+        const [ix, iy] = this.toImage(x, y);
+        const p = this.imgToPatient(ix, iy);
+        if (app.pick) app.pick(this, p); else this.ongrow(this, p);
+        return;
+      }
       let kind: string = app.tool;
       if (e.button === 1 || (e.button === 0 && e.shiftKey)) kind = 'pan';
       else if (e.button === 2) kind = app.tool === 'wl' ? 'zoom' : 'wl';
@@ -1269,6 +1306,14 @@ let activeRef: Viewport | null = null;
 export const activeVp = () => activeRef;
 export const setActiveVp = (v: Viewport | null) => { activeRef = v; };
 let cursor3d: { p: V3; fr: string } | null = null;
+/** Recorded frame rate of a cine loop (ultrasound, angiography), if the file gives one. */
+function nativeFps(s: Series): number | null {
+  if (s.instances.length !== 1 || s.images.length < 2) return null;
+  const ds = s.instances[0].ds;
+  const ft = ds.num(T.FrameTime), cr = ds.num(0x00180040), rd = ds.num(0x00082144);
+  const f = ft > 0 ? 1000 / ft : cr > 0 ? cr : rd > 0 ? rd : NaN;
+  return isFinite(f) ? Math.max(1, Math.min(60, Math.round(f))) : null;
+}
 let wheelAcc = 0;
 
 export function redrawAll() { for (const v of viewports) v.draw(); }

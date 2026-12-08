@@ -22,14 +22,14 @@ in vec2 uv; out vec4 o;
 uniform sampler3D vol; uniform sampler2D tf;
 uniform mat3 P2T; uniform vec3 orgT; // patient(rel. centre) -> tex
 uniform vec3 camR, camU, camF; uniform float half_; uniform vec2 aspect;
-uniform float tfMin, tfMax, steps, shift; uniform int mip; uniform vec3 texel;
+uniform float tfMin, tfMax, steps, shift, opac, bright; uniform int mip; uniform vec3 texel, cropLo, cropHi;
 vec3 toTex(vec3 p){ return P2T*p + orgT; }
 float val(vec3 t){ return texture(vol,t).r; }
 void main(){
   vec3 ro = (camR*uv.x*aspect.x + camU*uv.y*aspect.y)*half_ - camF*half_*2.;
   vec3 rd = camF;
   vec3 to = toTex(ro), td = P2T*rd;
-  vec3 inv = 1./td; vec3 t0=(vec3(0.)-to)*inv, t1=(vec3(1.)-to)*inv;
+  vec3 inv = 1./td; vec3 t0=(cropLo-to)*inv, t1=(cropHi-to)*inv;
   vec3 tmin=min(t0,t1), tmax=max(t0,t1);
   float a=max(max(tmin.x,tmin.y),tmin.z), b=min(min(tmax.x,tmax.y),tmax.z);
   if(b<=max(a,0.)){ o=vec4(0.,0.,0.,1.); return; }
@@ -50,12 +50,12 @@ void main(){
     vec3 n = normalize(transpose(P2T)*g + 1e-6);
     float d=abs(dot(n,camF)); float spec=pow(d,24.);
     vec3 col=c.rgb*(.25+.75*d)+vec3(.25)*spec;
-    float al=1.-pow(1.-c.a, lenT*300.);
+    float al=1.-pow(1.-min(c.a*opac,.995), lenT*300.);
     acc.rgb+=(1.-acc.a)*al*col; acc.a+=(1.-acc.a)*al;
     if(acc.a>.97) break;
   }
-  if(mip==1){ float x=clamp((mx-tfMin)/(tfMax-tfMin),0.,1.); o=vec4(vec3(x),1.); return; }
-  o=vec4(acc.rgb,1.);
+  if(mip==1){ float x=clamp((mx-tfMin)/(tfMax-tfMin),0.,1.); o=vec4(vec3(x*bright),1.); return; }
+  o=vec4(min(acc.rgb*bright,vec3(1.)),1.);
 }`;
 
 export class VRView {
@@ -65,7 +65,8 @@ export class VRView {
   prog!: WebGLProgram;
   tex!: WebGLTexture; tfTex!: WebGLTexture;
   R: V3 = [1, 0, 0]; U: V3 = [0, 0, 1]; F: V3 = [0, 1, 0];
-  zoom = 1; shift = 0;
+  zoom = 1; shift = 0; opacity = 1; brightness = 1;
+  cropLo: V3 = [0, 0, 0]; cropHi: V3 = [1, 1, 1];
   preset: VRPreset;
   private P2T!: number[]; private orgT!: V3; private half = 100; private texel: V3 = [0, 0, 0];
   private raf = 0; private lowRes = false; private idle = 0;
@@ -92,6 +93,7 @@ export class VRView {
       this.sel.appendChild(b);
     }
     this.el.appendChild(this.sel);
+    this.el.appendChild(this.panel());
     this.gl = this.canvas.getContext('webgl2', { preserveDrawingBuffer: true });
     if (!this.gl) {
       const m = document.createElement('p'); m.className = 'vr-msg'; m.textContent = '3D needs WebGL2, which this browser does not provide.'; this.el.appendChild(m);
@@ -162,6 +164,42 @@ export class VRView {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   }
 
+  /** Brightness, opacity and crop box controls. */
+  private panel(): HTMLElement {
+    const wrap = document.createElement('div'); wrap.className = 'vr-adj';
+    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'vr-adj-b'; toggle.textContent = 'Adjust';
+    toggle.setAttribute('aria-expanded', 'false');
+    const box = document.createElement('div'); box.className = 'vr-panel'; box.hidden = true;
+    toggle.onclick = (e) => { e.stopPropagation(); box.hidden = !box.hidden; toggle.setAttribute('aria-expanded', String(!box.hidden)); toggle.classList.toggle('on', !box.hidden); };
+    for (const x of [wrap, box]) { x.addEventListener('pointerdown', (e) => e.stopPropagation()); x.addEventListener('wheel', (e) => e.stopPropagation()); }
+    const inputs: (() => void)[] = [];
+    const slider = (label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void) => {
+      const row = document.createElement('label'); row.className = 'vr-row';
+      const t = document.createElement('span'); t.textContent = label;
+      const r = document.createElement('input'); r.type = 'range'; r.min = String(min); r.max = String(max); r.step = String(step); r.value = String(get());
+      r.oninput = () => { set(+r.value); this.request(true); };
+      inputs.push(() => { r.value = String(get()); });
+      row.append(t, r); box.append(row);
+    };
+    const head = (t: string) => { const h = document.createElement('div'); h.className = 'vr-h'; h.textContent = t; box.append(h); };
+    head('Look');
+    slider('Brightness', 0.4, 2.5, 0.05, () => this.brightness, (v) => { this.brightness = v; });
+    slider('Opacity', 0.1, 3, 0.05, () => this.opacity, (v) => { this.opacity = v; });
+    slider('Threshold', -400, 400, 5, () => (this.vol.series.modality === 'CT' ? this.shift : this.shift * 1000), (v) => { this.shift = this.vol.series.modality === 'CT' ? v : v / 1000; });
+    head('Crop');
+    // name each texture axis after the patient direction it mostly follows
+    const names = ['Left–right', 'Front–back', 'Head–foot'];
+    const dirs = [this.vol.ax[0], this.vol.ax[1], this.vol.kv].map((d) => { const a = d.map(Math.abs); return names[a.indexOf(Math.max(...a))]; });
+    for (let i = 0; i < 3; i++) {
+      slider(`${dirs[i]} from`, 0, 0.95, 0.01, () => this.cropLo[i], (v) => { this.cropLo[i] = Math.min(v, this.cropHi[i] - 0.03); });
+      slider(`${dirs[i]} to`, 0.05, 1, 0.01, () => this.cropHi[i], (v) => { this.cropHi[i] = Math.max(v, this.cropLo[i] + 0.03); });
+    }
+    const reset = document.createElement('button'); reset.type = 'button'; reset.className = 'vr-reset'; reset.textContent = 'Reset';
+    reset.onclick = (e) => { e.stopPropagation(); this.opacity = 1; this.brightness = 1; this.shift = 0; this.cropLo = [0, 0, 0]; this.cropHi = [1, 1, 1]; inputs.forEach((f) => f()); this.request(); };
+    box.append(reset);
+    wrap.append(toggle, box);
+    return wrap;
+  }
   resize() { this.request(); }
   request(low = false) {
     this.lowRes = low;
@@ -191,6 +229,8 @@ export class VRView {
     if (this.preset.mip) { gl.uniform1f(U('tfMin'), ct ? this.vol.wc - this.vol.ww / 2 : 0); gl.uniform1f(U('tfMax'), ct ? this.vol.wc + this.vol.ww / 2 : 1); }
     else { gl.uniform1f(U('tfMin'), st[0].v); gl.uniform1f(U('tfMax'), st[st.length - 1].v); }
     gl.uniform1f(U('shift'), this.shift);
+    gl.uniform1f(U('opac'), this.opacity); gl.uniform1f(U('bright'), this.brightness);
+    gl.uniform3fv(U('cropLo'), this.cropLo); gl.uniform3fv(U('cropHi'), this.cropHi);
     gl.uniform1i(U('mip'), this.preset.mip ? 1 : 0);
     gl.uniform3fv(U('texel'), this.texel);
     gl.uniform1f(U('steps'), this.lowRes ? 220 : 520);

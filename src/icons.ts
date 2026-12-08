@@ -12,6 +12,7 @@ const P: Record<string, string> = {
   rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
   probe: '<circle cx="12" cy="12" r="3"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>',
   arrow: '<path d="M5 19 19 5M19 5h-7M19 5v7"/>',
+  note: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
   text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
   crosshair: '<circle cx="12" cy="12" r="7"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/>',
   invert: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 20 20 4V20z" fill="currentColor"/>',

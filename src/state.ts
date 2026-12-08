@@ -1,7 +1,7 @@
 import { V3 } from './math';
 import { Volume, SlabMode } from './volume';
 
-export type Tool = 'wl' | 'pan' | 'zoom' | 'scroll' | 'crosshair' | 'length' | 'angle' | 'cobb' | 'ellipse' | 'rect' | 'probe' | 'arrow' | 'text' | 'magnify' | 'freehand' | 'calibrate';
+export type Tool = 'wl' | 'pan' | 'zoom' | 'scroll' | 'crosshair' | 'length' | 'angle' | 'cobb' | 'ellipse' | 'rect' | 'probe' | 'arrow' | 'text' | 'magnify' | 'freehand' | 'calibrate' | 'grow';
 
 export interface MprState {
   vol: Volume;
@@ -21,6 +21,8 @@ export const app = {
   hidePHI: false, // teaching mode: hide names, IDs and dates
   smooth: true,
   mpr: null as MprState | null,
+  /** One-off click handler (quiz answers): takes over the next left click on an image. */
+  pick: null as null | ((v: any, p: V3) => void),
   listeners: new Set<(what: string) => void>(),
   emit(what: string) { for (const l of this.listeners) l(what); },
 };

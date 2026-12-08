@@ -50,7 +50,7 @@ export interface Series {
   modality: string;
   instances: Instance[];
   images: Image[];
-  kind: 'image' | 'sr' | 'pdf' | 'other';
+  kind: 'image' | 'sr' | 'pdf' | 'seg' | 'other';
   frameOfRef: string;
   thumb?: string;
 }
@@ -100,7 +100,7 @@ export class Library {
       series = {
         uid: seriesUid, study, number: ds.num(T.SeriesNumber, 0), desc: ds.str(T.SeriesDescription),
         modality: ds.str(T.Modality) || '?', instances: [], images: [], frameOfRef: ds.str(T.FrameOfReferenceUID),
-        kind: ds.has(T.PixelData) || ds.has(T.FloatPixelData) ? 'image' : sopClass.startsWith('1.2.840.10008.5.1.4.1.1.88') ? 'sr' : ds.has(T.EncapsulatedDocument) ? 'pdf' : 'other',
+        kind: ds.str(T.Modality) === 'SEG' || sopClass === '1.2.840.10008.5.1.4.1.1.66.4' ? 'seg' : ds.has(T.PixelData) || ds.has(T.FloatPixelData) ? 'image' : sopClass.startsWith('1.2.840.10008.5.1.4.1.1.88') ? 'sr' : ds.has(T.EncapsulatedDocument) ? 'pdf' : 'other',
       };
       study.series.push(series);
       study.series.sort((a, b) => a.number - b.number);
@@ -165,6 +165,16 @@ export function makeImage(inst: Instance, frame: number): Image {
   if (!calibrated) {
     const ips = ds.nums(T.ImagerPixelSpacing);
     if (ips.length >= 2) ps = ips;
+  }
+  if (!calibrated) {
+    // ultrasound: calibration lives in the Sequence of Ultrasound Regions (physical units 3 = cm)
+    let best = 0;
+    for (const r of ds.seq(0x00186011)) {
+      if (r.num(0x00186012, 1) !== 1 || r.num(0x00186024) !== 3 || r.num(0x00186026) !== 3) continue;
+      const dx = r.num(0x0018602c), dy = r.num(0x0018602e);
+      const area = Math.abs((r.num(0x0018601c) - r.num(0x00186018)) * (r.num(0x0018601e) - r.num(0x0018601a)));
+      if (dx > 0 && dy > 0 && area > best) { best = area; ps = [dy * 10, dx * 10]; calibrated = true; }
+    }
   }
   if (!isFinite(slope) || slope === 0) slope = 1;
   if (!isFinite(intercept)) intercept = 0;
