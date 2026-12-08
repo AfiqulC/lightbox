@@ -1,0 +1,974 @@
+// A single viewing pane: stack or MPR plane, with window/level, transforms,
+// overlays, reference lines and measurement tools.
+import { Image, Series, getFrame } from './model';
+import { V3, add, cross, dot, len, madd, mul, norm, orientLabel, rotate, sub } from './math';
+import { app, Tool } from './state';
+import { resample, volumeCenter, toVoxel } from './volume';
+import { Ann, AnnKind, POINTS_NEEDED, annotations, newId } from './annotations';
+import { T } from './dicom/dict';
+
+export interface DisplayImage {
+  key: string;
+  w: number; h: number; color: boolean;
+  data: ArrayLike<number>;
+  slope: number; intercept: number;
+  min: number; max: number; // modality units
+  sx: number; sy: number; calibrated: boolean; spacingNote: string;
+  geo?: { origin: V3; u: V3; v: V3; n: V3 };
+  fr: string; // frame of reference
+  tol: number; // half-thickness for showing annotations
+  mono1: boolean;
+  wc: number; ww: number;
+  series: Series;
+  imgKey: string;
+  image?: Image;
+}
+
+const AXIS_NAME = ['Axial', 'Coronal', 'Sagittal'];
+export const AXIS_COLOR = ['#5aa9ff', '#4cd98b', '#ff7a6b'];
+const ANN = '#ffd84d', ANN_SEL = '#ffffff';
+
+let uid = 0;
+
+export class Viewport {
+  id = ++uid;
+  root = document.createElement('div');
+  canvas = document.createElement('canvas');
+  g = this.canvas.getContext('2d')!;
+  corners: Record<string, HTMLDivElement> = {};
+  marks: Record<string, HTMLDivElement> = {};
+  mode: 'empty' | 'stack' | 'mpr' | 'doc' | 'vr' = 'empty';
+  series?: Series;
+  index = 0;
+  axis: 0 | 1 | 2 = 0;
+  img?: DisplayImage;
+  ww = 400; wc = 40; wlSet = false;
+  zoom = 1; panX = 0; panY = 0; rot = 0; flipH = false; flipV = false; invert = false;
+  off = document.createElement('canvas');
+  offKey = '';
+  cineTimer = 0;
+  fps = 15;
+  selected: string | null = null;
+  draft: Ann | null = null;
+  private draftOpen = false;
+  private draftWaiting = false;
+  loading = false;
+  error = '';
+  docEl?: HTMLElement;
+  extra?: { el: HTMLElement; destroy(): void; resize(): void };
+  private token = 0;
+  private dpr = 1;
+  private hover: [number, number] | null = null;
+  private loupe: [number, number] | null = null;
+  onactivate: (vp: Viewport) => void = () => {};
+  onmaximize: (vp: Viewport) => void = () => {};
+  onchange: (vp: Viewport) => void = () => {};
+  ontext: (vp: Viewport, x: number, y: number, done: (t: string) => void) => void = () => {};
+
+  constructor() {
+    this.root.className = 'vp';
+    this.root.tabIndex = -1;
+    this.root.appendChild(this.canvas);
+    for (const c of ['tl', 'tr', 'bl', 'br']) {
+      const d = document.createElement('div'); d.className = 'corner ' + c; this.root.appendChild(d); this.corners[c] = d;
+    }
+    for (const c of ['top', 'bottom', 'left', 'right']) {
+      const d = document.createElement('div'); d.className = 'mark ' + c; this.root.appendChild(d); this.marks[c] = d;
+    }
+    const ro = new ResizeObserver(() => { this.resize(); });
+    ro.observe(this.root);
+    this.bind();
+  }
+
+  // ---------- content ----------
+  setSeries(s: Series, index?: number) {
+    this.clearExtra();
+    this.mode = s.kind === 'image' ? 'stack' : 'doc';
+    this.series = s;
+    this.index = index ?? Math.floor((s.images.length - 1) / 2);
+    if (s.images.length < 20 && index == null) this.index = 0;
+    this.wlSet = false; this.resetView(false);
+    this.offKey = ''; this.img = undefined; this.error = '';
+    if (this.mode === 'doc') this.showDoc();
+    this.render();
+    this.onchange(this);
+  }
+  setMpr(axis: 0 | 1 | 2) {
+    this.clearExtra();
+    this.mode = 'mpr'; this.axis = axis; this.series = app.mpr!.vol.series;
+    this.wlSet = false; this.resetView(false); this.offKey = ''; this.img = undefined; this.error = '';
+    this.render();
+    this.onchange(this);
+  }
+  setExtra(x: { el: HTMLElement; destroy(): void; resize(): void }, series?: Series) {
+    this.clearExtra();
+    this.mode = 'vr'; this.extra = x; this.series = series;
+    this.root.appendChild(x.el);
+    this.render();
+    this.onchange(this);
+  }
+  clear() { this.clearExtra(); this.mode = 'empty'; this.series = undefined; this.img = undefined; this.render(); }
+  private clearExtra() {
+    this.stopCine();
+    this.extra?.destroy(); this.extra?.el.remove(); this.extra = undefined;
+    this.docEl?.remove(); this.docEl = undefined;
+  }
+  private showDoc() {
+    const d = document.createElement('div');
+    d.className = 'doc';
+    this.root.appendChild(d);
+    this.docEl = d;
+    import('./docview').then((m) => m.renderDoc(d, this.series!));
+  }
+
+  get count() { return this.mode === 'stack' ? this.series!.images.length : this.mode === 'mpr' ? this.mprCount() : 0; }
+
+  resetView(rerender = true) {
+    this.zoom = 1; this.panX = 0; this.panY = 0; this.rot = 0; this.flipH = false; this.flipV = false; this.invert = false;
+    if (rerender) { this.wlSet = false; this.offKey = ''; this.render(); }
+  }
+
+  resize() {
+    const r = this.root.getBoundingClientRect();
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(r.width * this.dpr)), h = Math.max(1, Math.round(r.height * this.dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    this.extra?.resize();
+    this.draw();
+  }
+
+  // ---------- image acquisition ----------
+  async render() {
+    const t = ++this.token;
+    if (this.mode === 'stack') {
+      const s = this.series!;
+      this.index = Math.max(0, Math.min(s.images.length - 1, this.index));
+      const im = s.images[this.index];
+      if (!im) { this.draw(); return; }
+      this.loading = true;
+      try {
+        const f = await getFrame(im);
+        if (t !== this.token) return;
+        const geo = im.geo;
+        const sp = im.spacing ?? [1, 1];
+        let min = 0, max = 255;
+        if (!f.color) { const a = f.min * im.slope + im.intercept, b = f.max * im.slope + im.intercept; min = Math.min(a, b); max = Math.max(a, b); }
+        this.img = {
+          key: im.id, w: f.w, h: f.h, color: f.color, data: f.data, slope: im.slope, intercept: im.intercept,
+          min, max, sx: sp[0], sy: sp[1], calibrated: !!im.spacing,
+          spacingNote: !im.spacing ? 'px' : im.spacingIsCalibrated ? '' : ' (detector)',
+          geo: geo ? { origin: geo.origin, u: geo.row, v: geo.col, n: geo.normal } : undefined,
+          fr: s.frameOfRef, tol: Math.max(0.5, (im.thickness ?? 1) / 2), mono1: im.mono1,
+          wc: f.color ? 127.5 : im.wc ?? (min + max) / 2, ww: f.color ? 255 : im.ww ?? Math.max(1, max - min), series: s, imgKey: im.id, image: im,
+        };
+        this.error = '';
+        this.prefetch();
+      } catch (e: any) {
+        if (t !== this.token) return;
+        this.img = undefined; this.error = e?.message ?? String(e);
+      }
+      this.loading = false;
+    } else if (this.mode === 'mpr') {
+      this.img = this.mprImage();
+    }
+    if (this.img && !this.wlSet) {
+      this.ww = this.img.ww; this.wc = this.img.wc;
+      if (this.mode === 'mpr') { this.ww = app.mpr!.vol.ww; this.wc = app.mpr!.vol.wc; }
+      this.wlSet = true; this.offKey = '';
+    }
+    this.draw();
+  }
+
+  private prefetch() {
+    const s = this.series!;
+    for (let d = 1; d <= 6; d++) for (const i of [this.index + d, this.index - d]) if (s.images[i]) getFrame(s.images[i]).catch(() => {});
+  }
+
+  // ---------- MPR ----------
+  planeAxes(): { u: V3; v: V3; n: V3 } {
+    const m = app.mpr!;
+    const neg = (a: V3): V3 => [-a[0], -a[1], -a[2]];
+    const u = this.axis === 2 ? m.Y : m.X;
+    const v = this.axis === 0 ? m.Y : neg(m.Z);
+    return { u, v, n: norm(cross(u, v)) };
+  }
+  private mprCount() {
+    const m = app.mpr!; const { n } = this.planeAxes();
+    const step = Math.min(...m.vol.sp);
+    const cs = [0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => dot(sub(volCorner(m.vol, i, j, k), volumeCenter(m.vol)), n))));
+    return Math.round((Math.max(...cs) - Math.min(...cs)) / step) + 1;
+  }
+  mprIndex() {
+    const m = app.mpr!; const { n } = this.planeAxes();
+    const step = Math.min(...m.vol.sp);
+    const cs = [0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => dot(sub(volCorner(m.vol, i, j, k), volumeCenter(m.vol)), n))));
+    return Math.round((dot(sub(m.center, volumeCenter(m.vol)), n) - Math.min(...cs)) / step);
+  }
+  private mprImage(): DisplayImage {
+    const m = app.mpr!;
+    const { u, v, n } = this.planeAxes();
+    const depth = dot(m.center, n).toFixed(2);
+    const key = `mpr${this.axis}|${depth}|${u.map((x) => x.toFixed(4))}|${v.map((x) => x.toFixed(4))}|${m.slab}|${m.mode}`;
+    if (this.img?.key === key) return this.img;
+    const r = resample(m.vol, { center: m.center, u, v }, m.slab, m.mode);
+    return {
+      key, w: r.w, h: r.h, color: false, data: r.data, slope: 1, intercept: 0, min: m.vol.min, max: m.vol.max,
+      sx: r.px, sy: r.px, calibrated: true, spacingNote: '', geo: { origin: r.origin, u, v, n },
+      fr: m.vol.series.frameOfRef || 'mpr', tol: Math.max(r.px / 2, m.slab / 2, 0.5), mono1: false,
+      wc: m.vol.wc, ww: m.vol.ww, series: m.vol.series, imgKey: key,
+    };
+  }
+
+  // ---------- transforms ----------
+  matrix(): DOMMatrix {
+    const im = this.img!;
+    const cw = this.canvas.width, ch = this.canvas.height;
+    const rotated = this.rot % 180 !== 0;
+    const iw = im.w * im.sx, ih = im.h * im.sy;
+    const s0 = Math.min(cw / (rotated ? ih : iw), ch / (rotated ? iw : ih));
+    const s = s0 * this.zoom;
+    return new DOMMatrix()
+      .translate(cw / 2 + this.panX * this.dpr, ch / 2 + this.panY * this.dpr)
+      .rotate(this.rot)
+      .scale(this.flipH ? -1 : 1, this.flipV ? -1 : 1)
+      .scale(s * im.sx, s * im.sy)
+      .translate(-im.w / 2, -im.h / 2);
+  }
+  /** canvas device px -> image drawing coords */
+  toImage(cx: number, cy: number): [number, number] {
+    const p = this.matrix().inverse().transformPoint(new DOMPoint(cx, cy));
+    return [p.x, p.y];
+  }
+  toCanvas(x: number, y: number): [number, number] {
+    const p = this.matrix().transformPoint(new DOMPoint(x, y));
+    return [p.x, p.y];
+  }
+  imgToPatient(x: number, y: number): V3 {
+    const im = this.img!;
+    if (!im.geo) return [x, y, 0];
+    return madd(madd(im.geo.origin, im.geo.u, (x - 0.5) * im.sx), im.geo.v, (y - 0.5) * im.sy);
+  }
+  patientToImg(p: V3): [number, number, number] {
+    const im = this.img!;
+    if (!im.geo) return [p[0], p[1], 0];
+    const d = sub(p, im.geo.origin);
+    return [dot(d, im.geo.u) / im.sx + 0.5, dot(d, im.geo.v) / im.sy + 0.5, dot(d, im.geo.n)];
+  }
+  annVisible(a: Ann): boolean {
+    const im = this.img;
+    if (!im || a.series !== im.series.uid) return false;
+    if (a.imgKey) return a.imgKey === im.imgKey;
+    if (!im.geo) return false;
+    return a.pts.every((p) => Math.abs(this.patientToImg(p)[2]) <= im.tol + 1e-3);
+  }
+
+  // ---------- drawing ----------
+  /** Current image at native resolution with the current window, no overlays. */
+  plainImage(): HTMLCanvasElement {
+    this.buildOffscreen();
+    const c = document.createElement('canvas');
+    c.width = this.off.width; c.height = this.off.height;
+    c.getContext('2d')!.drawImage(this.off, 0, 0);
+    return c;
+  }
+  private buildOffscreen() {
+    const im = this.img!;
+    const key = `${im.key}|${this.ww}|${this.wc}|${this.invert}`;
+    if (key === this.offKey) return;
+    this.offKey = key;
+    if (this.off.width !== im.w || this.off.height !== im.h) { this.off.width = im.w; this.off.height = im.h; }
+    const og = this.off.getContext('2d')!;
+    const id = og.createImageData(im.w, im.h);
+    const out = new Uint32Array(id.data.buffer);
+    const n = im.w * im.h;
+    const d = im.data;
+    if (im.color) {
+      const inv = this.invert;
+      // window applies to colour too (as most viewers do)
+      const lo = this.wc - this.ww / 2, sc = 255 / Math.max(1, this.ww);
+      const identity = (this.ww === 255 && this.wc === 127.5) || !isFinite(this.ww) || !isFinite(this.wc);
+      for (let i = 0; i < n; i++) {
+        let r = d[i * 3], g = d[i * 3 + 1], b = d[i * 3 + 2];
+        if (!identity) { r = clamp((r - lo) * sc); g = clamp((g - lo) * sc); b = clamp((b - lo) * sc); }
+        if (inv) { r = 255 - r; g = 255 - g; b = 255 - b; }
+        out[i] = 0xff000000 | (b << 16) | (g << 8) | r;
+      }
+    } else {
+      const flip = im.mono1 !== this.invert;
+      const ww = Math.max(1, this.ww), wc = this.wc;
+      const f = (raw: number) => {
+        const m = raw * im.slope + im.intercept;
+        let y = ((m - (wc - 0.5)) / (ww - 1) + 0.5) * 255;
+        y = y < 0 ? 0 : y > 255 ? 255 : y;
+        return flip ? 255 - y : y;
+      };
+      const isInt = !(d instanceof Float32Array);
+      let rmin = Infinity, rmax = -Infinity;
+      if (isInt) { for (let i = 0; i < n; i++) { const v = d[i]; if (v < rmin) rmin = v; if (v > rmax) rmax = v; } }
+      if (isInt && rmax - rmin < 1 << 20) {
+        const lut = new Uint32Array(rmax - rmin + 1);
+        for (let v = rmin; v <= rmax; v++) { const y = f(v) | 0; lut[v - rmin] = 0xff000000 | (y << 16) | (y << 8) | y; }
+        for (let i = 0; i < n; i++) out[i] = lut[d[i] - rmin];
+      } else {
+        for (let i = 0; i < n; i++) { const y = f(d[i]) | 0; out[i] = 0xff000000 | (y << 16) | (y << 8) | y; }
+      }
+    }
+    og.putImageData(id, 0, 0);
+  }
+
+  draw() {
+    const g = this.g, cw = this.canvas.width, ch = this.canvas.height;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = '#000'; g.fillRect(0, 0, cw, ch);
+    this.updateCorners();
+    if (this.mode === 'doc' || this.mode === 'vr' || this.mode === 'empty') return;
+    if (!this.img) {
+      g.fillStyle = '#9aa3ad'; g.font = `${13 * this.dpr}px Inter, system-ui, sans-serif`; g.textAlign = 'center';
+      g.fillText(this.error ? `Cannot display: ${this.error}` : 'Loading…', cw / 2, ch / 2);
+      return;
+    }
+    this.buildOffscreen();
+    const M = this.matrix();
+    g.setTransform(M);
+    g.imageSmoothingEnabled = app.smooth;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(this.off, 0, 0);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    this.drawRefLines();
+    this.drawAnnotations();
+    this.drawScale();
+    if (this.loupe) this.drawLoupe();
+  }
+
+  private drawLoupe() {
+    const [x, y] = this.loupe!;
+    const r = 90 * this.dpr, z = 2.5;
+    const g = this.g;
+    g.save();
+    g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.clip();
+    g.fillStyle = '#000'; g.fillRect(x - r, y - r, r * 2, r * 2);
+    const M = new DOMMatrix().translate(x, y).scale(z).translate(-x, -y).multiply(this.matrix());
+    g.setTransform(M); g.imageSmoothingEnabled = false; g.drawImage(this.off, 0, 0);
+    g.restore();
+    g.strokeStyle = '#fff'; g.lineWidth = 1.5 * this.dpr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+  }
+
+  private drawScale() {
+    if (!app.overlays || !this.img?.calibrated) return;
+    const M = this.matrix();
+    const pxPerMm = Math.hypot(M.a, M.b) / this.img.sx;
+    const target = this.canvas.width * 0.18 / pxPerMm;
+    const nice = [1, 2, 5, 10, 20, 50, 100, 200, 500].find((v) => v >= target) ?? 500;
+    const L = nice * pxPerMm;
+    const g = this.g, d = this.dpr;
+    const x = this.canvas.width - 14 * d, y0 = this.canvas.height / 2 - L / 2;
+    g.strokeStyle = '#cfd6dd'; g.lineWidth = 1 * d;
+    g.beginPath(); g.moveTo(x, y0); g.lineTo(x, y0 + L);
+    for (let i = 0; i <= 10; i++) { const tl = i % 5 === 0 ? 8 : 4; g.moveTo(x, y0 + (L * i) / 10); g.lineTo(x - tl * d, y0 + (L * i) / 10); }
+    g.stroke();
+    g.fillStyle = '#cfd6dd'; g.font = `${11 * d}px Inter, system-ui, sans-serif`; g.textAlign = 'right';
+    g.fillText(nice >= 10 ? `${nice / 10} cm` : `${nice} mm`, x - 10 * d, y0 + L + 14 * d);
+  }
+
+  /** Lines where other panes' planes cut this one. */
+  private drawRefLines() {
+    const im = this.img!;
+    if (!im.geo) return;
+    const g = this.g, d = this.dpr;
+    const others = viewports.filter((v) => v !== this && v.img?.geo && v.img.fr === im.fr && (v.mode === 'mpr' || v.mode === 'stack'));
+    if (this.mode === 'mpr' && app.mpr) {
+      // crosshair from the other MPR panes
+      const c = this.patientToImg(app.mpr.center);
+      const [cx, cy] = this.toCanvas(c[0], c[1]);
+      for (const o of others) {
+        if (o.mode !== 'mpr') continue;
+        const dir = cross(o.planeAxes().n, im.geo.n);
+        if (len(dir) < 1e-3) continue;
+        const dd = norm(dir);
+        const pi = this.patientToImg(add(app.mpr.center, mul(dd, 1)));
+        let vx = this.toCanvas(pi[0], pi[1])[0] - cx, vy = this.toCanvas(pi[0], pi[1])[1] - cy;
+        const l = Math.hypot(vx, vy) || 1; vx /= l; vy /= l;
+        const gap = 18 * d, far = Math.hypot(this.canvas.width, this.canvas.height);
+        g.strokeStyle = AXIS_COLOR[o.axis]; g.lineWidth = 1.2 * d;
+        g.beginPath();
+        g.moveTo(cx + vx * gap, cy + vy * gap); g.lineTo(cx + vx * far, cy + vy * far);
+        g.moveTo(cx - vx * gap, cy - vy * gap); g.lineTo(cx - vx * far, cy - vy * far);
+        g.stroke();
+        // slab boundaries
+        if (app.mpr.slab > 0) {
+          const nn = o.planeAxes().n;
+          g.setLineDash([4 * d, 4 * d]);
+          for (const s of [-1, 1]) {
+            const q = this.patientToImg(madd(app.mpr.center, nn, (s * app.mpr.slab) / 2));
+            const [qx, qy] = this.toCanvas(q[0], q[1]);
+            g.beginPath(); g.moveTo(qx - vx * far, qy - vy * far); g.lineTo(qx + vx * far, qy + vy * far); g.stroke();
+          }
+          g.setLineDash([]);
+        }
+      }
+      return;
+    }
+    if (!app.refLines) { this.drawCursor(); return; }
+    for (const o of others) {
+      if (o.mode !== 'stack') continue;
+      const og = o.img!.geo!;
+      if (Math.abs(dot(og.n, im.geo.n)) > 0.95) continue;
+      const W = o.img!.w * o.img!.sx, H = o.img!.h * o.img!.sy;
+      const P = [og.origin, madd(og.origin, og.u, W), madd(madd(og.origin, og.u, W), og.v, H), madd(og.origin, og.v, H)];
+      const pts: [number, number][] = [];
+      for (let i = 0; i < 4; i++) {
+        const a = P[i], b = P[(i + 1) % 4];
+        const da = dot(sub(a, im.geo.origin), im.geo.n), db = dot(sub(b, im.geo.origin), im.geo.n);
+        if ((da <= 0 && db >= 0) || (da >= 0 && db <= 0)) {
+          if (da === db) continue;
+          const t = da / (da - db);
+          const p = add(a, mul(sub(b, a), t));
+          const q = this.patientToImg(p);
+          pts.push(this.toCanvas(q[0], q[1]));
+        }
+      }
+      if (pts.length >= 2) {
+        g.strokeStyle = o === activeVp() ? '#ffd84d' : 'rgba(255,216,77,.55)'; g.lineWidth = 1.2 * d;
+        g.beginPath(); g.moveTo(...pts[0]); g.lineTo(...pts[1]); g.stroke();
+      }
+    }
+    this.drawCursor();
+  }
+  private drawCursor() {
+    if (!cursor3d || !this.img?.geo || this.img.fr !== cursor3d.fr) return;
+    const q = this.patientToImg(cursor3d.p);
+    if (Math.abs(q[2]) > this.img.tol * 3) return;
+    const [x, y] = this.toCanvas(q[0], q[1]); const d = this.dpr;
+    const g = this.g; g.strokeStyle = '#ff5ad1'; g.lineWidth = 1.5 * d;
+    g.beginPath(); g.moveTo(x - 10 * d, y); g.lineTo(x - 3 * d, y); g.moveTo(x + 3 * d, y); g.lineTo(x + 10 * d, y);
+    g.moveTo(x, y - 10 * d); g.lineTo(x, y - 3 * d); g.moveTo(x, y + 3 * d); g.lineTo(x, y + 10 * d); g.stroke();
+  }
+
+  private drawAnnotations() {
+    const list = annotations.list.filter((a) => this.annVisible(a));
+    if (this.draft) list.push(this.draft);
+    const g = this.g, d = this.dpr;
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    g.font = `500 ${12.5 * d}px Inter, system-ui, sans-serif`;
+    for (const a of list) {
+      const P = a.pts.map((p) => { const q = this.patientToImg(p); return this.toCanvas(q[0], q[1]); });
+      const sel = a.id === this.selected;
+      g.strokeStyle = sel ? ANN_SEL : ANN; g.fillStyle = sel ? ANN_SEL : ANN; g.lineWidth = 1.6 * d;
+      const lines: string[] = this.measure(a);
+      if (a !== this.draft) a.stats = lines;
+      g.beginPath();
+      switch (a.kind) {
+        case 'length': case 'arrow':
+          if (P.length > 1) { g.moveTo(...P[0]); g.lineTo(...P[1]); }
+          if (a.kind === 'arrow' && P.length > 1) arrowHead(g, P[1], P[0], 12 * d);
+          break;
+        case 'angle':
+          g.moveTo(...P[0]); for (const p of P.slice(1)) g.lineTo(...p); break;
+        case 'cobb':
+          if (P.length > 1) { g.moveTo(...P[0]); g.lineTo(...P[1]); }
+          if (P.length > 3) { g.moveTo(...P[2]); g.lineTo(...P[3]); }
+          break;
+        case 'ellipse': if (P.length > 1) this.ellipsePath(a); break;
+        case 'rect': if (P.length > 1) this.rectPath(a); break;
+        case 'probe': g.arc(P[0][0], P[0][1], 3 * d, 0, Math.PI * 2); break;
+        case 'text': break;
+      }
+      g.stroke();
+      if (sel || a === this.draft) for (const p of P) { g.beginPath(); g.arc(p[0], p[1], 3.5 * d, 0, Math.PI * 2); g.stroke(); }
+      // label
+      const text = a.kind === 'text' ? [a.text ?? ''] : a.kind === 'arrow' && a.text ? [a.text] : lines;
+      if (text.length && text[0]) {
+        const anchor = a.kind === 'ellipse' || a.kind === 'rect' ? [Math.max(P[0][0], P[1]?.[0] ?? 0) + 8 * d, Math.min(P[0][1], P[1]?.[1] ?? P[0][1])]
+          : a.kind === 'arrow' ? [P[1]?.[0] ?? P[0][0], (P[1]?.[1] ?? P[0][1]) + 16 * d]
+          : [P[P.length - 1][0] + 8 * d, P[P.length - 1][1] - 6 * d];
+        g.textAlign = 'left';
+        text.forEach((t, i) => halo(g, t, anchor[0], anchor[1] + i * 15 * d, sel ? ANN_SEL : ANN, d));
+      }
+    }
+  }
+  private ellipsePath(a: Ann) {
+    const q = a.pts.map((p) => this.patientToImg(p));
+    const cx = (q[0][0] + q[1][0]) / 2, cy = (q[0][1] + q[1][1]) / 2;
+    const rx = Math.abs(q[1][0] - q[0][0]) / 2, ry = Math.abs(q[1][1] - q[0][1]) / 2;
+    const g = this.g;
+    for (let i = 0; i <= 64; i++) {
+      const t = (i / 64) * Math.PI * 2;
+      const [x, y] = this.toCanvas(cx + rx * Math.cos(t), cy + ry * Math.sin(t));
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+  }
+  private rectPath(a: Ann) {
+    const q = a.pts.map((p) => this.patientToImg(p));
+    const c = [[q[0][0], q[0][1]], [q[1][0], q[0][1]], [q[1][0], q[1][1]], [q[0][0], q[1][1]]].map(([x, y]) => this.toCanvas(x, y));
+    this.g.moveTo(...c[0]); c.slice(1).forEach((p) => this.g.lineTo(...p)); this.g.closePath();
+  }
+
+  /** Measurement readout lines for an annotation on the current image. */
+  measure(a: Ann): string[] {
+    const im = this.img!;
+    const unitMm = im.calibrated;
+    const u = im.series.modality === 'CT' ? ' HU' : '';
+    const dist = (p: V3, q: V3) => {
+      if (a.imgKey) { const dx = (q[0] - p[0]) * im.sx, dy = (q[1] - p[1]) * im.sy; return Math.hypot(dx, dy); }
+      return len(sub(q, p));
+    };
+    const fmtL = (mm: number) => unitMm ? (mm >= 100 ? `${(mm / 10).toFixed(1)} cm` : `${mm.toFixed(1)} mm`) + im.spacingNote : `${mm.toFixed(0)} px`;
+    switch (a.kind) {
+      case 'length': return a.pts.length > 1 ? [fmtL(dist(a.pts[0], a.pts[1]))] : [];
+      case 'angle': {
+        if (a.pts.length < 3) return [];
+        const v1 = sub(a.pts[0], a.pts[1]), v2 = sub(a.pts[2], a.pts[1]);
+        return [`${(Math.acos(Math.max(-1, Math.min(1, dot(v1, v2) / (len(v1) * len(v2) || 1)))) * 180 / Math.PI).toFixed(1)}°`];
+      }
+      case 'cobb': {
+        if (a.pts.length < 4) return [];
+        const v1 = sub(a.pts[1], a.pts[0]), v2 = sub(a.pts[3], a.pts[2]);
+        let ang = Math.acos(Math.max(-1, Math.min(1, dot(v1, v2) / (len(v1) * len(v2) || 1)))) * 180 / Math.PI;
+        if (ang > 90) ang = 180 - ang;
+        return [`Cobb ${ang.toFixed(1)}°`];
+      }
+      case 'probe': {
+        const q = this.patientToImg(a.pts[0]);
+        const v = this.valueAt(q[0], q[1]);
+        return v == null ? [] : [typeof v === 'string' ? v : `${round(v)}${u}`];
+      }
+      case 'ellipse': case 'rect': {
+        if (a.pts.length < 2) return [];
+        const q = a.pts.map((p) => this.patientToImg(p));
+        const x0 = Math.min(q[0][0], q[1][0]), x1 = Math.max(q[0][0], q[1][0]);
+        const y0 = Math.min(q[0][1], q[1][1]), y1 = Math.max(q[0][1], q[1][1]);
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
+        let n = 0, s = 0, s2 = 0, mn = Infinity, mx = -Infinity;
+        if (!im.color) {
+          for (let y = Math.max(0, Math.ceil(y0 - 0.5)); y <= Math.min(im.h - 1, Math.floor(y1 - 0.5)); y++) {
+            for (let x = Math.max(0, Math.ceil(x0 - 0.5)); x <= Math.min(im.w - 1, Math.floor(x1 - 0.5)); x++) {
+              if (a.kind === 'ellipse' && rx > 0 && ry > 0) { const ex = (x + 0.5 - cx) / rx, ey = (y + 0.5 - cy) / ry; if (ex * ex + ey * ey > 1) continue; }
+              const v = im.data[y * im.w + x] * im.slope + im.intercept;
+              n++; s += v; s2 += v * v; if (v < mn) mn = v; if (v > mx) mx = v;
+            }
+          }
+        }
+        const areaPx = a.kind === 'ellipse' ? Math.PI * rx * ry : (x1 - x0) * (y1 - y0);
+        const area = areaPx * im.sx * im.sy;
+        const out = [unitMm ? (area >= 100 ? `Area ${(area / 100).toFixed(2)} cm²` : `Area ${area.toFixed(1)} mm²`) : `Area ${areaPx.toFixed(0)} px²`];
+        if (n) {
+          const mean = s / n, sd = Math.sqrt(Math.max(0, s2 / n - mean * mean));
+          out.push(`Mean ${round(mean)}${u}  SD ${round(sd)}`, `Min ${round(mn)}  Max ${round(mx)}`);
+        }
+        return out;
+      }
+      default: return [];
+    }
+  }
+
+  valueAt(x: number, y: number): number | string | null {
+    const im = this.img;
+    if (!im) return null;
+    const ix = Math.floor(x), iy = Math.floor(y);
+    if (ix < 0 || iy < 0 || ix >= im.w || iy >= im.h) return null;
+    const i = iy * im.w + ix;
+    if (im.color) return `R ${im.data[i * 3]} G ${im.data[i * 3 + 1]} B ${im.data[i * 3 + 2]}`;
+    return im.data[i] * im.slope + im.intercept;
+  }
+
+  private updateCorners() {
+    const C = this.corners;
+    const show = app.overlays && (this.mode === 'stack' || this.mode === 'mpr' || this.mode === 'vr');
+    this.root.classList.toggle('no-ov', !show);
+    const s = this.series;
+    if (!s || this.mode === 'empty') { for (const k in C) C[k].textContent = ''; for (const k in this.marks) this.marks[k].textContent = ''; return; }
+    const st = s.study;
+    C.tl.textContent = [st.patientName, st.patientId && `ID ${st.patientId}`, [fmtDate(st.birthDate), st.sex].filter(Boolean).join('  ')].filter(Boolean).join('\n');
+    const sub = this.mode === 'mpr' ? `${AXIS_NAME[this.axis]} MPR${app.mpr!.slab ? ` · ${app.mpr!.mode.toUpperCase()} ${app.mpr!.slab} mm` : ''}` : this.mode === 'vr' ? '3D volume' : '';
+    C.tr.textContent = [st.desc, `${fmtDate(st.date)} ${fmtTime(st.time)}`.trim(), `${s.modality} · Se ${s.number} ${s.desc}`.trim(), sub].filter(Boolean).join('\n');
+    if (this.mode === 'vr') { C.bl.textContent = 'Drag to rotate · wheel to zoom'; C.br.textContent = ''; for (const k in this.marks) this.marks[k].textContent = ''; return; }
+    const im = this.img;
+    const lines: string[] = [];
+    if (this.mode === 'stack') {
+      lines.push(`Im ${this.index + 1} / ${s.images.length}`);
+      const ii = im?.image;
+      if (ii?.location != null) lines.push(`Loc ${ii.location.toFixed(1)} mm`);
+      if (ii?.thickness) lines.push(`Thk ${ii.thickness.toFixed(1)} mm`);
+    } else if (this.mode === 'mpr') {
+      lines.push(`Sl ${this.mprIndex() + 1} / ${this.mprCount()}`);
+    }
+    if (this.hover && im) {
+      const [x, y] = this.hover;
+      const v = this.valueAt(x, y);
+      if (v != null) lines.push(`(${Math.floor(x)}, ${Math.floor(y)}) ${typeof v === 'number' ? round(v) + (s.modality === 'CT' ? ' HU' : '') : v}`);
+    }
+    if (this.cineTimer) lines.push(`Cine ${this.fps} fps`);
+    C.bl.textContent = lines.join('\n');
+    C.br.textContent = im ? [`W ${round(this.ww)}  L ${round(this.wc)}`, `Zoom ${(this.zoomFactor() * 100).toFixed(0)}%`, im.color ? 'Colour' : ''].filter(Boolean).join('\n') : '';
+    // orientation markers
+    if (im?.geo && app.overlays) {
+      const M = this.matrix().inverse();
+      const dir = (dx: number, dy: number): V3 => {
+        const a = M.transformPoint(new DOMPoint(0, 0)), b = M.transformPoint(new DOMPoint(dx, dy));
+        return norm(add(mul(im.geo!.u, (b.x - a.x) * im.sx), mul(im.geo!.v, (b.y - a.y) * im.sy)));
+      };
+      const r = dir(1, 0), dn = dir(0, 1);
+      this.marks.right.textContent = orientLabel(r); this.marks.left.textContent = orientLabel(mul(r, -1));
+      this.marks.bottom.textContent = orientLabel(dn); this.marks.top.textContent = orientLabel(mul(dn, -1));
+    } else for (const k in this.marks) this.marks[k].textContent = '';
+  }
+  zoomFactor() {
+    if (!this.img) return 1;
+    const M = this.matrix();
+    return Math.hypot(M.a, M.b) / this.img.sx / this.dpr;
+  }
+
+  // ---------- navigation ----------
+  scrollBy(n: number) {
+    if (this.mode === 'stack') {
+      const c = this.series!.images.length;
+      const i = Math.max(0, Math.min(c - 1, this.index + n));
+      if (i === this.index) return;
+      this.index = i; this.render(); this.afterScroll();
+    } else if (this.mode === 'mpr') {
+      const m = app.mpr!; const { n: nn } = this.planeAxes();
+      const step = Math.max(Math.min(...m.vol.sp), 0.1);
+      const next = madd(m.center, nn, n * step);
+      const vx = toVoxel(m.vol, next);
+      if (vx.some((v, i) => v < -0.5 || v > m.vol.dims[i] - 0.5)) return;
+      m.center = next; m.version++;
+      app.emit('mpr');
+    }
+  }
+  setIndex(i: number) { if (this.mode === 'stack') { this.index = Math.max(0, Math.min(this.series!.images.length - 1, i)); this.render(); this.afterScroll(); } }
+  private afterScroll() {
+    if (app.syncScroll && this.img?.geo) syncFrom(this);
+    redrawOthers(this);
+    this.onchange(this);
+  }
+
+  playCine(on = !this.cineTimer) {
+    this.stopCine();
+    if (!on || this.mode !== 'stack') { this.draw(); return; }
+    const ft = this.series!.instances[0]?.ds.num(T.FrameTime);
+    if (isFinite(ft) && ft > 0 && this.series!.instances.length === 1) this.fps = Math.round(1000 / ft);
+    const tick = () => {
+      const c = this.series!.images.length;
+      this.index = (this.index + 1) % c; this.render(); redrawOthers(this);
+    };
+    this.cineTimer = window.setInterval(tick, 1000 / this.fps);
+    this.draw();
+  }
+  stopCine() { if (this.cineTimer) { clearInterval(this.cineTimer); this.cineTimer = 0; } }
+
+  // ---------- interaction ----------
+  private bind() {
+    const c = this.canvas;
+    const pts = new Map<number, { x: number; y: number }>();
+    let drag: null | { kind: string; x: number; y: number; ww: number; wc: number; zoom: number; panX: number; panY: number; acc: number; ann?: Ann; handle?: number; startP?: V3; orig?: V3[]; ang?: V3 } = null;
+    let pinch: { d: number; zoom: number; mx: number; my: number; panX: number; panY: number } | null = null;
+    const pos = (e: PointerEvent | WheelEvent | MouseEvent) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * this.dpr, (e.clientY - r.top) * this.dpr] as [number, number]; };
+
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('dblclick', () => this.onmaximize(this));
+    c.addEventListener('pointerdown', (e) => {
+      this.onactivate(this);
+      c.setPointerCapture(e.pointerId);
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pts.size === 2) {
+        const [a, b] = [...pts.values()];
+        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.zoom, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, panX: this.panX, panY: this.panY };
+        if (drag?.ann && this.draft) this.draft = null;
+        drag = null; return;
+      }
+      if (!this.img) return;
+      const [x, y] = pos(e);
+      let kind: string = app.tool;
+      if (e.button === 1 || (e.button === 0 && e.shiftKey)) kind = 'pan';
+      else if (e.button === 2 || (e.button === 0 && (e.ctrlKey || e.metaKey))) kind = 'zoom';
+      drag = { kind, x, y, ww: this.ww, wc: this.wc, zoom: this.zoom, panX: this.panX, panY: this.panY, acc: 0 };
+      if (isAnnTool(kind)) this.annDown(drag, x, y, kind as AnnKind);
+      else if (kind === 'crosshair') this.crossDown(drag, x, y);
+      else if (kind === 'magnify') { this.loupe = [x, y]; this.draw(); }
+      else if (kind === 'wl' || kind === 'zoom' || kind === 'pan' || kind === 'scroll') {
+        // a click on an annotation selects it even with navigation tools
+        const hit = this.hitTest(x, y);
+        if (hit) { this.selected = hit.ann.id; drag.kind = 'moveAnn'; drag.ann = hit.ann; drag.handle = hit.handle; drag.orig = hit.ann.pts.map((p) => [...p] as V3); annotations.snapshot(); this.draw(); }
+        else if (this.selected) { this.selected = null; this.draw(); }
+      }
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (pts.has(e.pointerId)) pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && pts.size >= 2) {
+        const [a, b] = [...pts.values()];
+        const dd = Math.hypot(a.x - b.x, a.y - b.y);
+        this.zoom = Math.max(0.1, Math.min(40, pinch.zoom * dd / pinch.d));
+        this.panX = pinch.panX + ((a.x + b.x) / 2 - pinch.mx);
+        this.panY = pinch.panY + ((a.y + b.y) / 2 - pinch.my);
+        this.draw(); return;
+      }
+      const [x, y] = pos(e);
+      if (this.img) { this.hover = this.toImage(x, y); }
+      if (!drag) {
+        if (this.draft && this.draft.pts.length) { this.updateDraftHover(x, y); }
+        else this.draw();
+        return;
+      }
+      const dx = (x - drag.x) / this.dpr, dy = (y - drag.y) / this.dpr;
+      switch (drag.kind) {
+        case 'wl': {
+          const range = this.img ? Math.max(1, this.img.max - this.img.min) : 1000;
+          const k = Math.max(0.1, range / 1200);
+          this.ww = Math.max(1, drag.ww + dx * k * 2); this.wc = drag.wc + dy * k;
+          if (app.syncWL) for (const v of viewports) if (v !== this && v.img && !v.img.color && v.series?.modality === this.series?.modality) { v.ww = this.ww; v.wc = this.wc; v.draw(); }
+          this.draw(); break;
+        }
+        case 'pan': this.panX = drag.panX + dx; this.panY = drag.panY + dy; this.draw(); break;
+        case 'zoom': this.zoom = Math.max(0.1, Math.min(40, drag.zoom * Math.exp(-dy / 150))); this.draw(); break;
+        case 'scroll': {
+          drag.acc += dy; const step = Math.max(2, 300 / Math.max(10, this.count));
+          while (Math.abs(drag.acc) >= step) { this.scrollBy(Math.sign(drag.acc)); drag.acc -= Math.sign(drag.acc) * step; }
+          break;
+        }
+        case 'magnify': this.loupe = [x, y]; this.draw(); break;
+        case 'crosshair': case 'rotate': this.crossMove(drag, x, y); break;
+        default: this.annMove(drag, x, y); break;
+      }
+    });
+    const up = (e: PointerEvent) => {
+      pts.delete(e.pointerId);
+      if (pts.size < 2) pinch = null;
+      if (!drag) return;
+      const [x, y] = pos(e);
+      if (drag.kind === 'magnify') { this.loupe = null; this.draw(); }
+      else if (isAnnTool(drag.kind) || drag.kind === 'moveAnn') this.annUp(drag, x, y);
+      drag = null;
+    };
+    c.addEventListener('pointerup', up);
+    c.addEventListener('pointercancel', up);
+    c.addEventListener('pointerleave', () => { this.hover = null; this.updateCorners(); });
+    c.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (!this.img) return;
+      if (e.ctrlKey || e.metaKey) {
+        const [x, y] = pos(e);
+        const f = Math.exp(-e.deltaY / 400);
+        const nz = Math.max(0.1, Math.min(40, this.zoom * f));
+        // zoom about pointer
+        const cx = this.canvas.width / 2 + this.panX * this.dpr, cy = this.canvas.height / 2 + this.panY * this.dpr;
+        const r = nz / this.zoom;
+        this.panX += ((x - cx) * (1 - r)) / this.dpr; this.panY += ((y - cy) * (1 - r)) / this.dpr;
+        this.zoom = nz; this.draw();
+      } else {
+        wheelAcc += e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY;
+        const step = 40;
+        if (Math.abs(wheelAcc) >= step || Math.abs(e.deltaY) >= 50) { this.scrollBy(Math.sign(wheelAcc) * Math.max(1, Math.floor(Math.abs(wheelAcc) / step))); wheelAcc = 0; }
+      }
+    }, { passive: false });
+  }
+
+  // --- annotation creation/editing ---
+  private hitTest(x: number, y: number): { ann: Ann; handle: number } | null {
+    const r = 9 * this.dpr;
+    for (const a of [...annotations.list].reverse()) {
+      if (!this.annVisible(a)) continue;
+      const P = a.pts.map((p) => { const q = this.patientToImg(p); return this.toCanvas(q[0], q[1]); });
+      for (let i = 0; i < P.length; i++) if (Math.hypot(P[i][0] - x, P[i][1] - y) < r) return { ann: a, handle: i };
+      // body hit: segments
+      const segs: [number, number][] = a.kind === 'cobb' ? [[0, 1], [2, 3]] : a.kind === 'angle' ? [[0, 1], [1, 2]] : a.kind === 'length' || a.kind === 'arrow' ? [[0, 1]] : [];
+      for (const [i, j] of segs) if (P[j] && segDist(x, y, P[i], P[j]) < r) return { ann: a, handle: -1 };
+      if ((a.kind === 'ellipse' || a.kind === 'rect') && P.length > 1) {
+        const x0 = Math.min(P[0][0], P[1][0]), x1 = Math.max(P[0][0], P[1][0]), y0 = Math.min(P[0][1], P[1][1]), y1 = Math.max(P[0][1], P[1][1]);
+        if (x > x0 && x < x1 && y > y0 && y < y1) return { ann: a, handle: -1 };
+      }
+      if (a.kind === 'text' && Math.hypot(P[0][0] - x, P[0][1] - y) < 40 * this.dpr) return { ann: a, handle: 0 };
+    }
+    return null;
+  }
+  private pointAt(x: number, y: number): V3 {
+    const [ix, iy] = this.toImage(x, y);
+    return this.imgToPatient(ix, iy);
+  }
+  private annDown(drag: any, x: number, y: number, kind: AnnKind) {
+    const hit = this.hitTest(x, y);
+    if (hit && !this.draft) {
+      this.selected = hit.ann.id; drag.kind = 'moveAnn'; drag.ann = hit.ann; drag.handle = hit.handle;
+      drag.startP = this.pointAt(x, y); drag.orig = hit.ann.pts.map((p: V3) => [...p]);
+      annotations.snapshot(); this.draw(); return;
+    }
+    const p = this.pointAt(x, y);
+    if (this.draft && this.draft.kind === kind) {
+      const pts = this.draft.pts;
+      if (kind === 'cobb' && pts.length === 2 && !this.draftOpen) pts.push(p, p);
+      else pts[pts.length - 1] = p;
+      this.draftOpen = false;
+      drag.ann = this.draft; this.draw(); return;
+    }
+    const im = this.img!;
+    this.draft = { id: newId(), kind, pts: [p, p], series: im.series.uid, imgKey: im.geo ? undefined : im.imgKey };
+    if (kind === 'probe' || kind === 'text') this.draft.pts = [p];
+    this.draftOpen = false; this.draftWaiting = false;
+    drag.ann = this.draft; this.selected = this.draft.id;
+    this.draw();
+  }
+  private annMove(drag: any, x: number, y: number) {
+    const p = this.pointAt(x, y);
+    if (drag.kind === 'moveAnn') {
+      const a: Ann = drag.ann;
+      if (drag.handle >= 0) a.pts[drag.handle] = p;
+      else if (drag.startP) { const d = sub(p, drag.startP); a.pts = drag.orig.map((q: V3) => add(q, d)); }
+      else { drag.startP = p; }
+      redrawAll(); return;
+    }
+    if (!this.draft) return;
+    const pts = this.draft.pts;
+    pts[pts.length - 1] = p;
+    this.draw();
+  }
+  private updateDraftHover(x: number, y: number) {
+    const d = this.draft!;
+    if (this.draftOpen) d.pts[d.pts.length - 1] = this.pointAt(x, y);
+    this.draw();
+  }
+  private annUp(drag: any, x: number, y: number) {
+    if (drag.kind === 'moveAnn') { annotations.emit(); return; }
+    const d = this.draft;
+    if (!d) return;
+    const need = POINTS_NEEDED[d.kind];
+    const P = d.pts.map((p) => { const q = this.patientToImg(p); return this.toCanvas(q[0], q[1]); });
+    const tiny = P.length > 1 && Math.hypot(P[P.length - 1][0] - P[P.length - 2][0], P[P.length - 1][1] - P[P.length - 2][1]) < 4 * this.dpr;
+    void need;
+    if (d.kind === 'text') {
+      this.draft = null;
+      this.ontext(this, x / this.dpr, y / this.dpr, (t) => { if (t) { d.text = t; annotations.add(d); } this.draw(); });
+      return;
+    }
+    if (d.kind === 'probe') { this.draft = null; annotations.add(d); return; }
+    if (tiny) {
+      if (this.draftWaiting) { this.draft = null; this.draw(); return; } // second click on same spot: cancel
+      this.draftOpen = true; this.draftWaiting = true; return;
+    }
+    this.draftWaiting = false;
+    if (d.pts.length < need) {
+      if (d.kind === 'cobb') { this.draftOpen = false; this.draw(); return; }
+      d.pts.push(d.pts[d.pts.length - 1]); this.draftOpen = true; this.draw(); return;
+    }
+    this.draft = null;
+    annotations.add(d);
+  }
+  cancelDraft() { if (this.draft) { this.draft = null; this.draftOpen = false; this.draftWaiting = false; this.draw(); } }
+
+  // --- crosshair (MPR centre / 3D cursor) ---
+  private crossDown(drag: any, x: number, y: number) {
+    if (this.mode === 'mpr' && app.mpr) {
+      const c = this.patientToImg(app.mpr.center);
+      const [cx, cy] = this.toCanvas(c[0], c[1]);
+      const far = Math.hypot(x - cx, y - cy) > 50 * this.dpr;
+      if (far && this.nearMprLine(x, y)) {
+        drag.kind = 'rotate';
+        drag.ang = sub(this.pointAt(x, y), app.mpr.center);
+        return;
+      }
+    }
+    this.crossMove(drag, x, y);
+  }
+  private nearMprLine(x: number, y: number) {
+    const m = app.mpr!;
+    for (const o of viewports) {
+      if (o === this || o.mode !== 'mpr') continue;
+      const dir = cross(o.planeAxes().n, this.img!.geo!.n);
+      if (len(dir) < 1e-3) continue;
+      const a = this.patientToImg(m.center), b = this.patientToImg(add(m.center, mul(norm(dir), 100)));
+      const A = this.toCanvas(a[0], a[1]), B = this.toCanvas(b[0], b[1]);
+      // distance to infinite line
+      const vx = B[0] - A[0], vy = B[1] - A[1], l = Math.hypot(vx, vy) || 1;
+      if (Math.abs((x - A[0]) * vy - (y - A[1]) * vx) / l < 10 * this.dpr) return true;
+    }
+    return false;
+  }
+  private crossMove(drag: any, x: number, y: number) {
+    const p = this.pointAt(x, y);
+    if (this.mode === 'mpr' && app.mpr) {
+      const m = app.mpr;
+      if (drag.kind === 'rotate') {
+        const n = this.img!.geo!.n;
+        const b = sub(p, m.center);
+        const a: V3 = drag.ang;
+        const ang = Math.atan2(dot(cross(a, b), n), dot(a, b));
+        if (Math.abs(ang) > 1e-4) {
+          m.X = norm(rotate(m.X, n, ang)); m.Y = norm(rotate(m.Y, n, ang)); m.Z = norm(rotate(m.Z, n, ang));
+          drag.ang = b; m.version++; app.emit('mpr');
+        }
+        return;
+      }
+      m.center = p; m.version++; app.emit('mpr');
+      return;
+    }
+    if (!this.img?.geo) return;
+    cursor3d = { p, fr: this.img.fr };
+    for (const v of viewports) {
+      if (v === this || v.mode !== 'stack' || v.series?.frameOfRef !== this.img.fr) continue;
+      v.jumpTo(p);
+    }
+    redrawAll();
+  }
+  /** Move a stack to the slice closest to patient point p. */
+  jumpTo(p: V3) {
+    if (this.mode !== 'stack') return;
+    let best = -1, bd = Infinity;
+    this.series!.images.forEach((im, i) => {
+      if (!im.geo) return;
+      const d = Math.abs(dot(sub(p, im.geo.origin), im.geo.normal));
+      if (d < bd) { bd = d; best = i; }
+    });
+    if (best >= 0 && best !== this.index) { this.index = best; this.render(); this.onchange(this); }
+  }
+}
+
+// ---------- module helpers ----------
+export const viewports: Viewport[] = [];
+let activeRef: Viewport | null = null;
+export const activeVp = () => activeRef;
+export const setActiveVp = (v: Viewport | null) => { activeRef = v; };
+let cursor3d: { p: V3; fr: string } | null = null;
+let wheelAcc = 0;
+
+export function redrawAll() { for (const v of viewports) v.draw(); }
+function redrawOthers(vp: Viewport) { for (const v of viewports) if (v !== vp) v.draw(); }
+
+function syncFrom(vp: Viewport) {
+  const im = vp.img!;
+  const c = vp.imgToPatient(im.w / 2, im.h / 2);
+  for (const v of viewports) {
+    if (v === vp || v.mode !== 'stack' || !v.img?.geo || v.img.fr !== im.fr) continue;
+    if (Math.abs(dot(v.img.geo.n, im.geo!.n)) < 0.95) continue;
+    v.jumpTo(c);
+  }
+}
+
+function volCorner(vol: any, i: number, j: number, k: number): V3 {
+  const [nx, ny, nz] = vol.dims;
+  let p: V3 = vol.origin;
+  p = madd(p, vol.ax[0], i * (nx - 1) * vol.sp[0]);
+  p = madd(p, vol.ax[1], j * (ny - 1) * vol.sp[1]);
+  return madd(p, vol.kv, k * (nz - 1));
+}
+
+const isAnnTool = (t: string): t is AnnKind => ['length', 'angle', 'cobb', 'ellipse', 'rect', 'probe', 'arrow', 'text'].includes(t);
+const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
+function round(v: number) { return Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v).toString() : v.toFixed(1); }
+function segDist(x: number, y: number, a: [number, number], b: [number, number]) {
+  const vx = b[0] - a[0], vy = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / (vx * vx + vy * vy || 1)));
+  return Math.hypot(x - (a[0] + vx * t), y - (a[1] + vy * t));
+}
+function arrowHead(g: CanvasRenderingContext2D, from: [number, number], to: [number, number], s: number) {
+  const ang = Math.atan2(to[1] - from[1], to[0] - from[0]);
+  g.moveTo(to[0], to[1]); g.lineTo(to[0] - s * Math.cos(ang - 0.45), to[1] - s * Math.sin(ang - 0.45));
+  g.moveTo(to[0], to[1]); g.lineTo(to[0] - s * Math.cos(ang + 0.45), to[1] - s * Math.sin(ang + 0.45));
+}
+function halo(g: CanvasRenderingContext2D, t: string, x: number, y: number, color: string, d: number) {
+  g.lineWidth = 3 * d; g.strokeStyle = 'rgba(0,0,0,.85)'; g.strokeText(t, x, y);
+  g.fillStyle = color; g.fillText(t, x, y);
+}
+export function fmtDate(d: string) {
+  if (!/^\d{8}$/.test(d)) return d;
+  const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+d.slice(4, 6) - 1] ?? '';
+  return `${+d.slice(6, 8)} ${m} ${d.slice(0, 4)}`;
+}
+export function fmtTime(t: string) { return /^\d{4}/.test(t) ? `${t.slice(0, 2)}:${t.slice(2, 4)}` : ''; }

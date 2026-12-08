@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lightbox DICOM Viewer</title>
+<meta name="claude:search" content="Lightbox is a free DICOM medical image viewer that runs locally: open CT, MR, X-ray and ultrasound files, scroll stacks, adjust window and level, measure lengths, angles and ROIs, and reformat scans into MPR planes and 3D. It also anonymises DICOM files for teaching. It looks like a dark radiology PACS workstation with a study browser and viewport grid.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@600&display=swap" rel="stylesheet">
+<script type="application/json" id="claude-artifacts-manifest">{"permissions":[]}</script>
+</head>
+<body>
+<div id="app">
+  <header id="bar">
+    <button class="icon-btn only-narrow" id="btn-side" title="Studies" aria-label="Show studies"></button>
+    <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><path d="M7 8h4v6H7zM13 8h4v3h-4z" class="fill"/></svg><span>Lightbox</span></div>
+    <div id="tools" class="scroll" role="toolbar" aria-label="Tools"></div>
+  </header>
+  <aside id="side">
+    <div class="tabs" role="tablist">
+      <button role="tab" class="tab on" data-tab="studies">Studies</button>
+      <button role="tab" class="tab" data-tab="measures">Measurements</button>
+      <button role="tab" class="tab" data-tab="notes">Notes</button>
+    </div>
+    <div class="pane on" id="pane-studies">
+      <div class="open-row">
+        <label class="btn primary" for="in-files">Open files</label>
+        <label class="btn" for="in-dir">Open folder</label>
+        <input type="file" id="in-files" multiple hidden>
+        <input type="file" id="in-dir" webkitdirectory multiple hidden>
+      </div>
+      <div id="studies"></div>
+      <div id="progress" hidden><div class="pbar"><i></i></div><span></span></div>
+    </div>
+    <div class="pane" id="pane-measures"><div id="measures"></div></div>
+    <div class="pane" id="pane-notes">
+      <p class="muted small" id="notes-for">Notes are saved in this browser for the active study.</p>
+      <textarea id="notes" placeholder="Teaching points, findings, questions…"></textarea>
+      <button class="btn" id="notes-save">Save notes as text</button>
+    </div>
+    <footer class="side-foot">
+      <p>Files stay on this computer. Nothing is uploaded.</p>
+      <p>For teaching and research. Not for diagnostic use.</p>
+    </footer>
+  </aside>
+  <main id="main">
+    <div id="grid"></div>
+    <div id="drop" hidden><div>Drop DICOM files, folders or ZIP archives</div></div>
+  </main>
+</div>
+<div id="modal-root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

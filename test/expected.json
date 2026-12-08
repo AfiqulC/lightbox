@@ -1,0 +1,305 @@
+{
+"693_J2KI.dcm": "Python integer 32768 out of bounds for int16",
+"CT_small.dcm": [
+128,
+128,
+904.9261474609375,
+128.0,
+2191.0
+],
+"ExplVR_BigEnd.dcm": [
+60,
+80,
+171.5775,
+0.0,
+255.0
+],
+"ExplVR_BigEndNoMeta.dcm": "File is missing DICOM File Meta Information header or the 'D",
+"ExplVR_LitEndNoMeta.dcm": "File is missing DICOM File Meta Information header or the 'D",
+"GDCMJ2K_TextGBR.dcm": "broken data stream when reading image file",
+"J2K_pixelrep_mismatch.dcm": [
+512,
+512,
+-658.4368057250977,
+-2000.0,
+1896.0
+],
+"JPEG-lossy.dcm": "1.2.840.10008.1.2.4.51 - JPEG Extended (Process 2 and 4) onl",
+"JPEG2000-embedded-sequence-delimiter.dcm": "Image size (3811783737344 pixels) exceeds limit of 178956970",
+"JPEG2000.dcm": "Python integer 32768 out of bounds for int16",
+"JPGExtended.dcm": "1.2.840.10008.1.2.4.51 - JPEG Extended (Process 2 and 4) onl",
+"MR_small.dcm": [
+64,
+64,
+518.88134765625,
+127.0,
+2145.0
+],
+"MR_small_RLE.dcm": [
+64,
+64,
+518.88134765625,
+127.0,
+2145.0
+],
+"MR_small_bigendian.dcm": [
+64,
+64,
+518.88134765625,
+127.0,
+2145.0
+],
+"MR_small_expb.dcm": [
+64,
+64,
+518.88134765625,
+127.0,
+2145.0
+],
+"MR_small_implicit.dcm": [
+64,
+64,
+518.88134765625,
+127.0,
+2145.0
+],
+"MR_small_jp2klossless.dcm": "Python integer 32768 out of bounds for int16",
+"MR_small_jpeg_ls_lossless.dcm": "The following handlers are available to decode the pixel dat",
+"MR_small_padded.dcm": [
+64,
+64,
+518.88134765625,
+127.0,
+2145.0
+],
+"MR_truncated.dcm": "The length of the pixel data in the dataset (8130 bytes) doe",
+"SC_jpeg_no_color_transform.dcm": "property 'mode' of 'JpegImageFile' object has no setter",
+"SC_jpeg_no_color_transform_2.dcm": [
+256,
+256,
+245.63599650065103,
+165.0,
+255.0
+],
+"SC_rgb_dcmtk_+eb+cr.dcm": [
+100,
+100,
+127.74,
+0.0,
+255.0
+],
+"SC_rgb_dcmtk_+eb+cy+n1.dcm": [
+100,
+100,
+127.545,
+0.0,
+255.0
+],
+"SC_rgb_dcmtk_+eb+cy+n2.dcm": [
+100,
+100,
+127.73333333333333,
+0.0,
+255.0
+],
+"SC_rgb_dcmtk_+eb+cy+np.dcm": [
+100,
+100,
+127.545,
+0.0,
+255.0
+],
+"SC_rgb_dcmtk_+eb+cy+s2.dcm": [
+100,
+100,
+127.73333333333333,
+0.0,
+255.0
+],
+"SC_rgb_dcmtk_+eb+cy+s4.dcm": [
+100,
+100,
+127.73333333333333,
+0.0,
+255.0
+],
+"SC_rgb_gdcm_KY.dcm": [
+100,
+100,
+127.7,
+0.0,
+255.0
+],
+"SC_rgb_jpeg.dcm": "property 'mode' of 'JpegImageFile' object has no setter",
+"SC_rgb_jpeg_app14_dcmd.dcm": [
+256,
+256,
+245.63599650065103,
+165.0,
+255.0
+],
+"SC_rgb_jpeg_dcmd.dcm": [
+256,
+256,
+243.97159322102866,
+134.0,
+252.0
+],
+"SC_rgb_jpeg_dcmtk.dcm": [
+100,
+100,
+127.73333333333333,
+0.0,
+255.0
+],
+"SC_rgb_jpeg_gdcm.dcm": "The following handlers are available to decode the pixel dat",
+"SC_rgb_jpeg_lossy_gdcm.dcm": "property 'mode' of 'JpegImageFile' object has no setter",
+"SC_rgb_rle.dcm": [
+100,
+100,
+127.7,
+0.0,
+255.0
+],
+"SC_rgb_rle_16bit.dcm": [
+100,
+100,
+32818.9,
+0.0,
+65535.0
+],
+"SC_rgb_rle_16bit_2frame.dcm": [
+100,
+100,
+32818.9,
+0.0,
+65535.0
+],
+"SC_rgb_rle_2frame.dcm": [
+100,
+100,
+127.7,
+0.0,
+255.0
+],
+"SC_rgb_rle_32bit.dcm": [
+100,
+100,
+2150852249.3,
+0.0,
+4294967295.0
+],
+"SC_rgb_rle_32bit_2frame.dcm": [
+100,
+100,
+2150852249.3,
+0.0,
+4294967295.0
+],
+"SC_rgb_small_odd.dcm": [
+3,
+3,
+128.77777777777777,
+52.0,
+176.0
+],
+"SC_rgb_small_odd_big_endian.dcm": [
+3,
+3,
+128.77777777777777,
+52.0,
+176.0
+],
+"SC_rgb_small_odd_jpeg.dcm": [
+3,
+3,
+128.33333333333334,
+49.0,
+179.0
+],
+"SC_ybr_full_422_uncompressed.dcm": [
+100,
+100,
+127.73333333333333,
+0.0,
+255.0
+],
+"UN_sequence.dcm": "The following handlers are available to decode the pixel dat",
+"badVR.dcm": "not all arguments converted during string formatting",
+"empty_charset_LEI.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"image_dfl.dcm": [
+512,
+512,
+127.115966796875,
+0.0,
+255.0
+],
+"liver_1frame.dcm": [
+512,
+512,
+0.13821792602539062,
+0.0,
+1.0
+],
+"liver_expb_1frame.dcm": [
+512,
+512,
+0.13821792602539062,
+0.0,
+1.0
+],
+"meta_missing_tsyntax.dcm": "'FileMetaDataset' object has no attribute 'TransferSyntaxUID",
+"nested_priv_SQ.dcm": "Unable to convert the pixel data as the following required e",
+"no_meta.dcm": "File is missing DICOM File Meta Information header or the 'D",
+"no_meta_group_length.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"priv_SQ.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"reportsi.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"reportsi_with_empty_number_tags.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"rtdose.dcm": [
+10,
+10,
+1013780.0,
+795000.0,
+1254000.0
+],
+"rtdose_1frame.dcm": [
+10,
+10,
+1013780.0,
+795000.0,
+1254000.0
+],
+"rtdose_expb.dcm": [
+10,
+10,
+1013780.0,
+795000.0,
+1254000.0
+],
+"rtdose_expb_1frame.dcm": [
+10,
+10,
+1013780.0,
+795000.0,
+1254000.0
+],
+"rtdose_rle.dcm": [
+10,
+10,
+1013780.0,
+795000.0,
+1254000.0
+],
+"rtdose_rle_1frame.dcm": [
+10,
+10,
+1013780.0,
+795000.0,
+1254000.0
+],
+"rtplan.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"rtplan_truncated.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"rtstruct.dcm": "File is missing DICOM File Meta Information header or the 'D",
+"test-SR.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P",
+"waveform_ecg.dcm": "Unable to convert the pixel data: one of Pixel Data, Float P"
+}
