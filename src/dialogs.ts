@@ -29,7 +29,7 @@ function valueText(ds: DataSet, e: Element): string {
   if (b.byteLength <= 16 && b.byteLength > 0) return Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join(' ');
   return `${e.vr} data, ${fmtBytes(b.byteLength)}`;
 }
-export const fmtBytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+export const fmtBytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(1)} GB`;
 
 export function tagDialog(inst: Instance) {
   const d = dialog('DICOM tags');

@@ -26,7 +26,7 @@ A free, open-source DICOM viewer for teaching and home use, with PACS-style tool
 
 ## Desktop app (Mac and Windows)
 
-- Electron wrapper in `desktop/`. It serves `dist/` over a private `app://` scheme and blocks all internet requests.
+- Electron wrapper in `desktop/`. It serves `dist/` over a private `app://` scheme and blocks all internet requests from the viewer. The one exception is the optional update check (`desktop/preload.cjs` and the `lb:latest-version` handler), which asks the GitHub API for the latest release number in a separate session.
 - Try it locally with `npm run desktop`. Build installers for the current computer with `npm run dist` (output in `release/`).
 - Releases: bumping `version` in `package.json` and pushing to `main` runs `.github/workflows/desktop.yml` (it can also be run by hand from the Actions tab). That builds the Mac `.dmg` files (Apple chip and Intel) and the Windows `.exe` on GitHub's machines and attaches them to a GitHub Release tagged `v<version>`.
 - The installers are not code-signed: the Mac build only has an ad-hoc signature (`desktop/adhoc-sign.cjs`), so macOS and Windows show a warning on first launch. The Release notes explain how to get past it. Removing the warning needs an Apple Developer ID (notarised) and a Windows code-signing certificate.

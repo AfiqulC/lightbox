@@ -22,6 +22,10 @@ export const app = {
   overlays: true,
   hidePHI: false, // teaching mode: hide names, IDs and dates
   smooth: true,
+  /** Settings: mouse wheel direction, drag-to-scroll speed (multiplier) and starting cine speed. */
+  wheelReverse: false,
+  dragSpeed: 1,
+  cineFps: 15,
   mpr: null as MprState | null,
   /** One-off click handler (quiz answers): takes over the next left click on an image. */
   pick: null as null | ((v: any, p: V3) => void),

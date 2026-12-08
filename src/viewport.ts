@@ -80,7 +80,7 @@ export class Viewport {
   off = document.createElement('canvas');
   offKey = '';
   cineTimer = 0;
-  fps = 15;
+  fps = app.cineFps;
   selected: string | null = null;
   draft: Ann | null = null;
   private draftOpen = false;
@@ -175,7 +175,7 @@ export class Viewport {
     this.sbar.addEventListener('pointermove', (e) => { if (this.sbar.hasPointerCapture(e.pointerId)) fromY(e); });
     const end = (e: PointerEvent) => { this.sbar.classList.remove('drag'); if (this.sbar.hasPointerCapture(e.pointerId)) this.sbar.releasePointerCapture(e.pointerId); };
     this.sbar.addEventListener('pointerup', end); this.sbar.addEventListener('pointercancel', end);
-    this.sbar.addEventListener('wheel', (e) => { e.preventDefault(); this.scrollBy(Math.sign(e.deltaY)); }, { passive: false });
+    this.sbar.addEventListener('wheel', (e) => { e.preventDefault(); this.scrollBy(Math.sign(e.deltaY) * (app.wheelReverse ? -1 : 1)); }, { passive: false });
   }
   setFps(f: number) { this.fps = f; if (this.cineTimer) this.playCine(true); else this.draw(); }
 
@@ -1064,7 +1064,7 @@ export class Viewport {
           const touch = e.pointerType === 'touch';
           const hCss = this.canvas.height / this.dpr;
           // dy is the distance from where the drag began; drag.acc counts the slices already moved
-          const step = touch ? Math.max(7, (hCss * 2) / Math.max(10, this.count)) : Math.max(2, 300 / Math.max(10, this.count));
+          const step = (touch ? Math.max(7, (hCss * 2) / Math.max(10, this.count)) : Math.max(2, 300 / Math.max(10, this.count))) / app.dragSpeed;
           const want = Math.trunc(dy / step);
           if (want !== drag.acc) { this.scrollBy(want - drag.acc); drag.acc = want; }
           break;
@@ -1106,7 +1106,7 @@ export class Viewport {
         this.panX += ((x - cx) * (1 - r)) / this.dpr; this.panY += ((y - cy) * (1 - r)) / this.dpr;
         this.zoom = nz; this.draw();
       } else {
-        wheelAcc += e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY;
+        wheelAcc += (e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY) * (app.wheelReverse ? -1 : 1);
         const step = 40;
         if (Math.abs(wheelAcc) >= step || Math.abs(e.deltaY) >= 50) { this.scrollBy(Math.sign(wheelAcc) * Math.max(1, Math.floor(Math.abs(wheelAcc) / step))); wheelAcc = 0; }
       }

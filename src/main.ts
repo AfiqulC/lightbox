@@ -27,6 +27,7 @@ import { saveFile, setToast, desktopInstall } from './platform';
 import { VRView } from './vr';
 import { DicomFile } from './dicom/parser';
 import * as store from './store';
+import * as backup from './backup';
 
 setToast(showToast);
 initTips();
@@ -38,12 +39,19 @@ let saved: { rows: number; cols: number } | null = null; // for maximise
 let mprSaved: { rows: number; cols: number; series?: Series; index: number }[] | null = null;
 
 // ---------------- preferences ----------------
-interface Prefs { hidePHI: boolean; welcomed: boolean; refLines: boolean; syncScroll: boolean; syncWL: boolean; overlays: boolean; smooth: boolean; keepLibrary: boolean; side: boolean; userPresets: { name: string; ww: number; wc: number }[] }
-const prefs: Prefs = { hidePHI: false, welcomed: false, refLines: true, syncScroll: false, syncWL: false, overlays: true, smooth: true, keepLibrary: true, side: true, userPresets: [] };
+interface Prefs {
+  hidePHI: boolean; welcomed: boolean; refLines: boolean; syncScroll: boolean; syncWL: boolean; overlays: boolean; smooth: boolean; keepLibrary: boolean; side: boolean;
+  userPresets: { name: string; ww: number; wc: number }[];
+  wheelReverse: boolean; dragSpeed: number; cineFps: number; updateCheck: boolean; skipVersion: string;
+}
+const prefs: Prefs = { hidePHI: false, welcomed: false, refLines: true, syncScroll: false, syncWL: false, overlays: true, smooth: true, keepLibrary: true, side: true, userPresets: [],
+  wheelReverse: false, dragSpeed: 1, cineFps: 15, updateCheck: true, skipVersion: '' };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem('lb.prefs') || '{}')); } catch { /* ignore */ }
-Object.assign(app, { hidePHI: prefs.hidePHI, refLines: prefs.refLines, syncScroll: false, syncWL: prefs.syncWL, overlays: prefs.overlays, smooth: prefs.smooth });
+Object.assign(app, { hidePHI: prefs.hidePHI, refLines: prefs.refLines, syncScroll: false, syncWL: prefs.syncWL, overlays: prefs.overlays, smooth: prefs.smooth,
+  wheelReverse: prefs.wheelReverse, dragSpeed: prefs.dragSpeed, cineFps: prefs.cineFps });
 function savePrefs() {
-  Object.assign(prefs, { hidePHI: app.hidePHI, refLines: app.refLines, syncWL: app.syncWL, overlays: app.overlays, smooth: app.smooth });
+  Object.assign(prefs, { hidePHI: app.hidePHI, refLines: app.refLines, syncWL: app.syncWL, overlays: app.overlays, smooth: app.smooth,
+    wheelReverse: app.wheelReverse, dragSpeed: app.dragSpeed, cineFps: app.cineFps });
   try { localStorage.setItem('lb.prefs', JSON.stringify(prefs)); } catch { /* storage unavailable */ }
 }
 
@@ -469,6 +477,7 @@ function settingsMenu(b: HTMLElement) {
   const t = (label: string, key: 'refLines' | 'syncWL' | 'overlays' | 'smooth', kbd?: string) =>
     menuItem(label, () => { (app as any)[key] = !app[key]; savePrefs(); redrawAll(); }, { on: app[key], key: kbd });
   menu(b, (m) => m.append(
+    menuItem('Settings…', () => settingsDialog(), { icon: icon('settings'), key: 'Ctrl+,' }),
     menuHead('Display'),
     t('Reference lines', 'refLines', 'G'), t('Overlay text', 'overlays', 'O'), t('Smooth interpolation', 'smooth'),
     menuItem('Teaching mode (hide names, IDs, dates)', () => toggleTeaching(), { on: app.hidePHI, key: 'Y' }),
@@ -488,6 +497,155 @@ function settingsMenu(b: HTMLElement) {
     menuItem('Load demo studies', () => loadDemo()),
   ));
 }
+// ---------------- settings page ----------------
+const VERSION = __APP_VERSION__;
+const desktop = window.lightboxDesktop;
+function settingsDialog() {
+  closeMenu(); closeSheet();
+  const d = dialog('Settings');
+  d.el.classList.add('settings');
+  const row = (title: string, desc: string | Node | null, ...controls: Node[]) =>
+    h('div', { class: 'set-row' }, h('div', { class: 'set-t' }, h('b', {}, title), typeof desc === 'string' ? h('span', {}, desc) : desc), h('div', { class: 'set-c' }, ...controls));
+  const sw = (label: string, get: () => boolean, set: (v: boolean) => void) => {
+    const i = h('input', { type: 'checkbox', class: 'switch', role: 'switch', 'aria-label': label }) as HTMLInputElement;
+    i.checked = get();
+    i.onchange = () => { set(i.checked); savePrefs(); redrawAll(); updateToolbar(); };
+    return i;
+  };
+  const choice = <T,>(label: string, opts: [T, string][], get: () => T, set: (v: T) => void) => {
+    const g = h('div', { class: 'segc', role: 'radiogroup', 'aria-label': label });
+    const draw = () => g.replaceChildren(...opts.map(([v, l]) => {
+      const b = h('button', { type: 'button', role: 'radio', 'aria-checked': String(get() === v), class: get() === v ? 'on' : '' }, l);
+      b.onclick = () => { set(v); savePrefs(); draw(); };
+      return b;
+    }));
+    draw(); return g;
+  };
+  const btn = (label: string, run: () => void, cls = 'btn sm') => { const b = h('button', { type: 'button', class: cls }, label) as HTMLButtonElement; b.onclick = run; return b; };
+  const sec = (title: string, ...rows: (Node | null)[]) => h('section', { class: 'set-sec' }, h('h3', {}, title), ...rows);
+
+  // general
+  let demoOn = true; try { demoOn = localStorage.getItem('lb.noDemo') !== '1'; } catch { /* ignore */ }
+  const updStatus = h('span', {}, prefs.updateCheck ? 'Once a day, asks GitHub for the newest version number. Nothing about you or your scans is sent.' : 'Off. You can still check by hand.');
+  const checkNow = btn('Check now', async () => {
+    checkNow.disabled = true; updStatus.textContent = 'Checking…';
+    const r = await checkForUpdate(true);
+    updStatus.textContent = r === null ? 'Couldn’t reach GitHub. Check the internet connection and try again.' : r ? `Version ${r} is available.` : `You have the latest version (${VERSION}).`;
+    checkNow.disabled = false;
+  });
+  const general = sec('General',
+    row('Show the demo scan when the app opens', 'A sample brain CT to practise on.', sw('Show the demo scan', () => demoOn, (v) => { demoOn = v; try { v ? localStorage.removeItem('lb.noDemo') : localStorage.setItem('lb.noDemo', '1'); } catch { /* ignore */ } })),
+    desktop
+      ? row('Tell me when a new version is available', updStatus, checkNow, sw('Update notices', () => prefs.updateCheck, (v) => { prefs.updateCheck = v; updStatus.textContent = v ? 'On. Lightbox Viewer will check once a day.' : 'Off. You can still check by hand.'; }))
+      : row('Updates', 'The browser version is always the newest version. Reload the page to get it.'),
+    row('Welcome guide', 'The short tour shown the first time.', btn('Show again', () => { d.close(); welcome(); })),
+  );
+
+  // viewing
+  const viewing = sec('Viewing',
+    row('Overlay text', 'Patient, series and window details in the image corners. Shortcut O.', sw('Overlay text', () => app.overlays, (v) => (app.overlays = v))),
+    row('Reference lines', 'Shows where the other viewports’ slices cross this one. Shortcut G.', sw('Reference lines', () => app.refLines, (v) => (app.refLines = v))),
+    row('Smooth images', 'Off shows the individual pixels when zoomed in.', sw('Smooth images', () => app.smooth, (v) => (app.smooth = v))),
+    row('Teaching mode', 'Hides names, IDs and dates, for presenting. Shortcut Y.', sw('Teaching mode', () => app.hidePHI, (v) => { if (app.hidePHI !== v) toggleTeaching(); })),
+    row('Link contrast between viewports', 'Changing the window on one image changes the others of the same type.', sw('Link contrast', () => app.syncWL, (v) => (app.syncWL = v))),
+  );
+
+  // scrolling
+  const scrolling = sec('Scrolling and cine',
+    isPhone() ? null : row('Mouse wheel direction', 'Which way the wheel moves through the images.', choice('Mouse wheel direction', [[false, 'Normal'], [true, 'Reversed']], () => app.wheelReverse, (v) => (app.wheelReverse = v))),
+    row('Drag and swipe speed', 'How fast dragging or swiping on the image moves through the slices.', choice('Drag speed', [[0.5, 'Slower'], [1, 'Normal'], [2, 'Faster']], () => app.dragSpeed, (v) => (app.dragSpeed = v))),
+    row('Cine speed', 'Images per second when playing a series.', choice('Cine speed', [[5, '5'], [10, '10'], [15, '15'], [25, '25']], () => app.cineFps, (v) => { app.cineFps = v; for (const x of viewports) x.setFps(v); })),
+  );
+
+  // library
+  const libInfo = h('span', {}, 'Counting…');
+  const bar = h('div', { class: 'pbar' }, h('i')), barText = h('span', { class: 'muted small' });
+  const prog = h('div', { class: 'set-prog', hidden: true }, bar, barText);
+  const setProg = (t: string, f: number) => { prog.hidden = false; barText.textContent = t; (bar.firstChild as HTMLElement).style.width = `${Math.round(f * 100)}%`; };
+  const restoreIn = h('input', { type: 'file', accept: '.zip,application/zip', multiple: true, hidden: true }) as HTMLInputElement;
+  const busy = (on: boolean) => { for (const b of [backBtn, restBtn]) b.disabled = on; };
+  const backBtn = btn('Back up…', async () => {
+    busy(true);
+    try {
+      const r = await backup.backup(VERSION, setProg);
+      setProg(r.parts > 1 ? `Backup saved in ${r.parts} files. Keep them together.` : 'Backup saved. Keep it somewhere safe, such as an external drive or cloud storage.', 1);
+    } catch (e: any) {
+      setProg(e instanceof backup.Cancelled ? 'Backup cancelled.' : `Backup failed: ${e?.message ?? e}`, 0);
+    } finally { busy(false); }
+  }, 'btn sm primary');
+  const restBtn = btn('Restore…', () => restoreIn.click());
+  restoreIn.onchange = async () => {
+    const files = [...(restoreIn.files ?? [])]; restoreIn.value = '';
+    if (!files.length) return;
+    busy(true);
+    try {
+      const r = await backup.restore(files, setProg);
+      const msg = !r.files && !r.keys ? 'Everything in this backup was already in your library. Any missing notes or layouts were added.' : `Restored ${r.files} file${r.files === 1 ? '' : 's'} in ${r.studies} stud${r.studies === 1 ? 'y' : 'ies'}${r.keys ? ` and ${r.keys} key image${r.keys === 1 ? '' : 's'}` : ''}. Notes, measurements and layouts were added too.`;
+      setProg(msg + ' Reloading…', 1);
+      try { sessionStorage.setItem('lb.restored', msg); } catch { /* ignore */ }
+      setTimeout(() => location.reload(), 1200);
+    } catch (e: any) {
+      setProg(`Restore failed: ${e?.message ?? e}`, 0); busy(false);
+    }
+  };
+  const library = sec('Library',
+    row('Keep opened studies on this computer', 'Studies you open are saved here so they’re there next time. Nothing is uploaded.', sw('Keep opened studies', () => prefs.keepLibrary, (v) => (prefs.keepLibrary = v))),
+    row('In your library', libInfo, btn('Study list…', () => { d.close(); worklist(); })),
+    row('Back up your library', 'Saves every kept study, key image, note, measurement, saved layout and setting into one ZIP file. Keep it safe, or use it to move your library to another computer.', backBtn),
+    row('Restore from a backup', 'Adds a backup’s studies and notes to this library. Nothing already here is removed or replaced. If a backup was saved in parts, choose all of them.', restBtn),
+    prog, restoreIn,
+  );
+  Promise.all([backup.summary(), store.usage()]).then(([s, u]) => {
+    libInfo.textContent = s.studies
+      ? `${s.studies} stud${s.studies === 1 ? 'y' : 'ies'}, ${s.files} file${s.files === 1 ? '' : 's'}, ${fmtBytes(s.bytes)}.${u && u.quota ? ` About ${fmtBytes(Math.max(0, u.quota - u.used))} of space left.` : ''}`
+      : 'No studies kept yet.';
+  });
+
+  const about = sec('About',
+    h('div', { class: 'set-about' },
+      h('p', {}, h('b', {}, `Lightbox Viewer ${VERSION}`), desktop ? ' · desktop app' : ' · browser version'),
+      h('p', { class: 'muted' }, 'Free and open source under the MIT licence. Your scans stay on this computer. For teaching and learning only, not for diagnosis.'),
+      h('p', {}, h('a', { href: 'https://lightboxviewer.co.uk/', target: '_blank', rel: 'noopener' }, 'Website'), ' · ',
+        h('a', { href: 'https://github.com/AfiqulC/lightbox', target: '_blank', rel: 'noopener' }, 'Source code'), ' · ',
+        h('a', { href: 'https://github.com/AfiqulC/lightbox/issues', target: '_blank', rel: 'noopener' }, 'Report a problem'))));
+
+  d.body.append(general, viewing, scrolling, library, about);
+  d.foot.append(h('button', { class: 'btn primary', onclick: d.close }, 'Done'));
+}
+
+// ---------------- update notice (desktop app only) ----------------
+function newerThan(a: string, b: string) {
+  const x = a.split('.').map(Number), y = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+/** Returns the newer version, '' when up to date, or null when GitHub could not be reached. */
+async function checkForUpdate(manual = false): Promise<string | null> {
+  if (!desktop) return null;
+  try { localStorage.setItem('lb.updateLast', String(Date.now())); } catch { /* ignore */ }
+  const latest = await desktop.latestVersion().catch(() => null);
+  if (!latest) return null;
+  if (!newerThan(latest, VERSION)) return '';
+  if (manual || prefs.skipVersion !== latest) updateNotice(latest);
+  return latest;
+}
+function updateNotice(latest: string) {
+  document.getElementById('update-note')?.remove();
+  const el = h('div', { id: 'update-note', class: 'update-note', role: 'status' },
+    h('b', {}, `Lightbox Viewer ${latest} is available`),
+    h('span', {}, `You have ${VERSION}. Your library, notes and settings stay when you install the new version.`),
+    h('div', { class: 'un-acts' },
+      h('button', { class: 'btn sm primary', onclick: () => { desktop?.openDownload(); el.remove(); } }, 'Download'),
+      h('button', { class: 'btn sm', onclick: () => el.remove() }, 'Not now'),
+      h('button', { class: 'btn sm ghost', onclick: () => { prefs.skipVersion = latest; savePrefs(); el.remove(); } }, 'Skip this version')));
+  document.body.append(el);
+}
+if (desktop && prefs.updateCheck) {
+  let last = 0; try { last = +(localStorage.getItem('lb.updateLast') || 0); } catch { /* ignore */ }
+  if (Date.now() - last > 20 * 3600e3) setTimeout(() => checkForUpdate(), 5000);
+}
+try { const m = sessionStorage.getItem('lb.restored'); if (m) { sessionStorage.removeItem('lb.restored'); setTimeout(() => showToast(m, 'ok'), 800); } } catch { /* ignore */ }
+
 function fullscreen() {
   const d = document as any;
   if (d.fullscreenElement) { d.exitFullscreen?.(); return; }
@@ -1454,7 +1612,7 @@ function worklist() {
   };
   q.oninput = draw;
   d.body.append(h('div', { class: 'wl-top' }, q, info), h('div', { class: 'tag-wrap' }, h('table', { class: 'tags wl' }, h('thead', {}, headRow), body)),
-    h('p', { class: 'muted small' }, prefs.keepLibrary ? 'Studies you open are kept in this browser’s storage on this computer, so they are here next time. Nothing is uploaded. Turn this off in Options.' : 'Keeping studies is off (Options → Keep opened studies).'));
+    h('p', { class: 'muted small' }, prefs.keepLibrary ? 'Studies you open are kept in this browser’s storage on this computer, so they are here next time. Nothing is uploaded. Turn this off in Settings.' : 'Keeping studies is off (Settings → Keep opened studies).'));
   d.foot.append(h('label', { class: 'btn', for: 'in-files' }, 'Open files…'), h('button', { class: 'btn primary', onclick: d.close }, 'Done'));
   draw();
   store.listSaved().then((l) => { savedList = l; draw(); });
@@ -1826,6 +1984,8 @@ function commands(): Cmd[] {
     { label: 'Save layout for this kind of study', run: () => saveProtocolDialog() },
     { label: 'Saved layouts', run: () => protocolsDialog() },
     { label: 'Teaching mode (hide patient details)', key: 'Y', run: () => toggleTeaching() },
+    { label: 'Settings', key: 'Ctrl+,', run: () => settingsDialog() },
+    { label: 'Back up or restore library', run: () => settingsDialog() },
     { label: 'Star as key image', key: '*', run: () => { const v = activeVp(); if (v) toggleKey(v); } },
     { label: 'Key images slideshow', run: () => $('keys-show').click() },
     { label: 'Link / unlink scrolling', key: 'K', run: () => toggleLink() },
@@ -1938,6 +2098,7 @@ document.addEventListener('keydown', (e) => {
   if (mod && k.toLowerCase() === 'y') { e.preventDefault(); annotations.redo(); return; }
   if (mod && k.toLowerCase() === 'o') { e.preventDefault(); ($('in-files') as HTMLInputElement).click(); return; }
   if (mod && k.toLowerCase() === 'k') { e.preventDefault(); palette(); return; }
+  if (mod && k === ',') { e.preventDefault(); settingsDialog(); return; }
   if (mod || e.altKey) return;
   const lk = k.toLowerCase();
   if (e.shiftKey && lk === 'm') { toggleMpr(); return; }
@@ -2079,6 +2240,7 @@ const phoneBar = h('nav', { id: 'phonebar', 'aria-label': 'Tools' },
       menuItem('Export', () => exportDialog(activeVp()), { icon: icon('export') }),
       menuItem('Teaching mode (hide names)', () => toggleTeaching(), { on: app.hidePHI }),
       h('hr'),
+      menuItem('Settings', () => setTimeout(settingsDialog), { icon: icon('settings') }),
       menuItem('How to use', () => welcome(), { icon: icon('help') }),
     );
   })),

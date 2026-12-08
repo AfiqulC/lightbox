@@ -1,6 +1,8 @@
 // Lightbox Viewer desktop app (Electron). Serves the built web app from inside the package over a
-// private app:// scheme and blocks all internet access, so scans and notes never leave the computer.
-const { app, BrowserWindow, protocol, net, session, shell, Menu } = require('electron');
+// private app:// scheme and blocks all internet access from the viewer, so scans and notes never
+// leave the computer. The one exception is the optional update check below, which only asks GitHub
+// for the latest version number and can be turned off in Settings.
+const { app, BrowserWindow, protocol, net, session, shell, Menu, ipcMain } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -17,7 +19,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 900, minHeight: 600,
     title: 'Lightbox Viewer', backgroundColor: '#0b0d0f', show: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, preload: path.join(__dirname, 'preload.cjs') },
   });
   win.once('ready-to-show', () => win.show());
   win.loadURL('app://lightbox/index.html');
@@ -26,6 +28,21 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://')) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
   win.on('closed', () => { win = null; });
 }
+
+// Update check: asks GitHub for the newest release's version number, nothing else. It runs in its own
+// session, apart from the viewer (whose internet access stays blocked), and sends no scans, names or IDs.
+const LATEST = 'https://api.github.com/repos/AfiqulC/lightbox/releases/latest';
+ipcMain.handle('lb:latest-version', async () => {
+  try {
+    const ses = session.fromPartition('lightbox-update-check');
+    const r = await ses.fetch(LATEST, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Lightbox-Viewer-update-check' }, cache: 'no-store' });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const v = String(j.tag_name || '').replace(/^v/, '');
+    return /^\d+\.\d+\.\d+$/.test(v) ? v : null;
+  } catch { return null; }
+});
+ipcMain.handle('lb:open-download', () => shell.openExternal('https://lightboxviewer.co.uk/download.html'));
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
