@@ -44,7 +44,10 @@ app.whenReady().then(() => {
     { label: 'File', submenu: [{ role: 'quit', label: 'Exit' }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'togglefullscreen' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] },
-    { label: 'Help', submenu: [{ label: 'Lightbox Viewer on GitHub', click: () => shell.openExternal('https://github.com/AfiqulC/lightbox') }] },
+    { label: 'Help', submenu: [
+      { label: 'Lightbox Viewer website', click: () => shell.openExternal('https://lightboxviewer.co.uk/') },
+      { label: 'Source code on GitHub', click: () => shell.openExternal('https://github.com/AfiqulC/lightbox') },
+    ] },
   ]));
   createWindow();
 });
