@@ -388,9 +388,7 @@ export class Viewport {
   // ---------- MPR ----------
   planeAxes(): { u: V3; v: V3; n: V3 } {
     const m = app.mpr!;
-    const neg = (a: V3): V3 => [-a[0], -a[1], -a[2]];
-    const u = this.axis === 2 ? m.Y : m.X;
-    const v = this.axis === 0 ? m.Y : neg(m.Z);
+    const { u, v } = m.P[this.axis];
     return { u, v, n: norm(cross(u, v)) };
   }
   private mprCount() {
@@ -679,6 +677,12 @@ export class Viewport {
         g.moveTo(cx + vx * gap, cy + vy * gap); g.lineTo(cx + vx * far, cy + vy * far);
         g.moveTo(cx - vx * gap, cy - vy * gap); g.lineTo(cx - vx * far, cy - vy * far);
         g.stroke();
+        // round handles: drag one to rotate this line
+        if (app.tool === 'crosshair') {
+          const R = this.handleR();
+          g.fillStyle = '#0b0d0f'; g.lineWidth = 1.6 * d;
+          for (const sgn of [1, -1]) { g.beginPath(); g.arc(cx + vx * R * sgn, cy + vy * R * sgn, 5 * d, 0, Math.PI * 2); g.fill(); g.stroke(); }
+        }
         // slab boundaries
         if (app.mpr.slab > 0) {
           const nn = o.planeAxes().n;
@@ -983,7 +987,7 @@ export class Viewport {
   private bind() {
     const c = this.canvas;
     const pts = new Map<number, { x: number; y: number }>();
-    let drag: null | { ctx?: boolean; moved?: number; kind: string; x: number; y: number; ww: number; wc: number; zoom: number; panX: number; panY: number; acc: number; ann?: Ann; handle?: number; startP?: V3; orig?: V3[]; ang?: V3 } = null;
+    let drag: null | { ctx?: boolean; moved?: number; kind: string; x: number; y: number; ww: number; wc: number; zoom: number; panX: number; panY: number; acc: number; ann?: Ann; handle?: number; startP?: V3; orig?: V3[]; ang?: V3; n?: V3; c0?: V3 } = null;
     let pinch: { d: number; zoom: number; mx: number; my: number; panX: number; panY: number } | null = null;
     const pos = (e: PointerEvent | WheelEvent | MouseEvent) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * this.dpr, (e.clientY - r.top) * this.dpr] as [number, number]; };
 
@@ -1036,6 +1040,8 @@ export class Viewport {
       const [x, y] = pos(e);
       if (this.img) { this.hover = this.toImage(x, y); }
       if (!drag) {
+        const hc = this.mprHover(x, y);
+        if (c.style.cursor !== hc) c.style.cursor = hc;
         if (this.draft && this.draft.pts.length) { this.updateDraftHover(x, y); }
         else this.draw();
         return;
@@ -1059,7 +1065,7 @@ export class Viewport {
           break;
         }
         case 'magnify': this.loupe = [x, y]; this.draw(); break;
-        case 'crosshair': case 'rotate': this.crossMove(drag, x, y); break;
+        case 'crosshair': case 'rotate': case 'slide': this.crossMove(drag, x, y); break;
         default: this.annMove(drag, x, y); break;
       }
     });
@@ -1120,6 +1126,12 @@ export class Viewport {
       if (a.kind === 'freehand' && inPoly(x, y, P)) return { ann: a, handle: -1 };
     }
     return null;
+  }
+  /** Patient point under a screen (client) position, for menus. */
+  pointAtClient(clientX: number, clientY: number): V3 | null {
+    if (!this.img?.geo) return null;
+    const r = this.canvas.getBoundingClientRect();
+    return this.pointAt((clientX - r.left) * this.dpr, (clientY - r.top) * this.dpr);
   }
   private pointAt(x: number, y: number): V3 {
     const [ix, iy] = this.toImage(x, y);
@@ -1219,32 +1231,44 @@ export class Viewport {
   cancelDraft() { if (this.draft) { this.draft = null; this.draftOpen = false; this.draftWaiting = false; this.draw(); } }
 
   // --- crosshair (MPR centre / 3D cursor) ---
+  /** Distance (canvas px) from the crosshair centre to the rotate handles. */
+  private handleR() { return Math.min(this.canvas.width, this.canvas.height) * 0.3; }
   private crossDown(drag: any, x: number, y: number) {
     if (this.mode === 'mpr' && app.mpr) {
-      const c = this.patientToImg(app.mpr.center);
-      const [cx, cy] = this.toCanvas(c[0], c[1]);
-      const far = Math.hypot(x - cx, y - cy) > 50 * this.dpr;
-      if (far && this.nearMprLine(x, y)) {
-        drag.kind = 'rotate';
-        drag.ang = sub(this.pointAt(x, y), app.mpr.center);
-        return;
-      }
+      const hit = this.mprLineAt(x, y);
+      if (hit?.handle) { drag.kind = 'rotate'; drag.ang = sub(this.pointAt(x, y), app.mpr.center); return; }
+      if (hit) { drag.kind = 'slide'; drag.n = hit.vp.planeAxes().n; drag.startP = this.pointAt(x, y); drag.c0 = app.mpr.center; return; }
     }
     this.crossMove(drag, x, y);
   }
-  private nearMprLine(x: number, y: number) {
+  /** The other pane whose line (or rotate handle) is under canvas point x, y. */
+  private mprLineAt(x: number, y: number): { vp: Viewport; handle: boolean } | null {
     const m = app.mpr!;
+    const a = this.patientToImg(m.center), A = this.toCanvas(a[0], a[1]);
+    const R = this.handleR(), tol = 9 * this.dpr;
+    let best: { vp: Viewport; handle: boolean } | null = null, bd = Infinity;
     for (const o of viewports) {
       if (o === this || o.mode !== 'mpr') continue;
       const dir = cross(o.planeAxes().n, this.img!.geo!.n);
       if (len(dir) < 1e-3) continue;
-      const a = this.patientToImg(m.center), b = this.patientToImg(add(m.center, mul(norm(dir), 100)));
-      const A = this.toCanvas(a[0], a[1]), B = this.toCanvas(b[0], b[1]);
-      // distance to infinite line
+      const b = this.patientToImg(add(m.center, mul(norm(dir), 100)));
+      const B = this.toCanvas(b[0], b[1]);
       const vx = B[0] - A[0], vy = B[1] - A[1], l = Math.hypot(vx, vy) || 1;
-      if (Math.abs((x - A[0]) * vy - (y - A[1]) * vx) / l < 10 * this.dpr) return true;
+      for (const sgn of [1, -1]) {
+        const hd = Math.hypot(x - (A[0] + (vx / l) * R * sgn), y - (A[1] + (vy / l) * R * sgn));
+        if (hd < tol + 4 * this.dpr && hd < bd) { bd = hd; best = { vp: o, handle: true }; }
+      }
+      const along = Math.abs((x - A[0]) * vx + (y - A[1]) * vy) / l;
+      const dist = Math.abs((x - A[0]) * vy - (y - A[1]) * vx) / l;
+      if (dist < tol && along > 18 * this.dpr && dist + 2 < bd) { bd = dist + 2; best = { vp: o, handle: false }; }
     }
-    return false;
+    return best;
+  }
+  /** Cursor hint over MPR lines (crosshair tool). */
+  mprHover(x: number, y: number): string {
+    if (this.mode !== 'mpr' || !app.mpr || app.tool !== 'crosshair' || !this.img?.geo) return '';
+    const hit = this.mprLineAt(x, y);
+    return hit ? (hit.handle ? 'grab' : 'move') : '';
   }
   private crossMove(drag: any, x: number, y: number) {
     const p = this.pointAt(x, y);
@@ -1256,9 +1280,16 @@ export class Viewport {
         const a: V3 = drag.ang;
         const ang = Math.atan2(dot(cross(a, b), n), dot(a, b));
         if (Math.abs(ang) > 1e-4) {
-          m.X = norm(rotate(m.X, n, ang)); m.Y = norm(rotate(m.Y, n, ang)); m.Z = norm(rotate(m.Z, n, ang));
+          // turn the other panes about this pane's normal: their lines rotate here, this image stays still
+          m.P = m.P.map((pl, i) => i === this.axis ? pl : { u: norm(rotate(pl.u, n, ang)), v: norm(rotate(pl.v, n, ang)) });
           drag.ang = b; m.version++; app.emit('mpr');
         }
+        return;
+      }
+      if (drag.kind === 'slide') {
+        // slide one line sideways: move the centre along that pane's normal only
+        const t = dot(sub(p, drag.startP), drag.n);
+        m.center = madd(drag.c0, drag.n, t); m.version++; app.emit('mpr');
         return;
       }
       m.center = p; m.version++; app.emit('mpr');

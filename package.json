@@ -1,6 +1,6 @@
 {
   "name": "lightbox-dicom-viewer",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Free, open-source DICOM viewer for teaching: MPR, 3D, measurements and anonymisation. Runs locally.",
   "scripts": {
     "codecs": "node scripts/codecs.mjs",

@@ -6,7 +6,9 @@ export type Tool = 'wl' | 'pan' | 'zoom' | 'scroll' | 'crosshair' | 'length' | '
 export interface MprState {
   vol: Volume;
   center: V3;
-  X: V3; Y: V3; Z: V3; // rotated patient axes
+  /** Screen axes (right, down) of the axial, coronal and sagittal panes. Rotating the lines in one pane
+   *  tilts the other two panes; the pane being dragged keeps its own orientation. */
+  P: { u: V3; v: V3 }[];
   slab: number; // mm, 0 = thin
   mode: SlabMode;
   version: number;

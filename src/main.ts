@@ -4,7 +4,7 @@ import { Library, Series, Study, Image, getFrame, tryParse, fmtPN, cacheEvents }
 import { Viewport, viewports, activeVp, setActiveVp, redrawAll, fmtDate, relink, CMAPS, calibration } from './viewport';
 import { TEMPLATES, slideshowHTML } from './teaching';
 import { zipSync } from 'fflate';
-import { app, PRESETS, PRESET_GROUPS, Preset, matchPreset, Tool } from './state';
+import { app, PRESETS, PRESET_GROUPS, Preset, matchPreset, Tool, MprState } from './state';
 import { icon } from './icons';
 import { h, menu, menuAt, menuHead, menuItem, closeMenu, showToast, isTyping, dialog, initTips } from './ui';
 import { annotations, KIND_LABEL } from './annotations';
@@ -186,13 +186,9 @@ const TOOLS: (TB | '|' | '>')[] = [
   { id: 'magnify', label: 'Loupe', icon: 'magnify', tip: 'Magnifying glass', key: 'M', tool: 'magnify' },
   '|',
   { id: 'measure', label: 'Measure', icon: 'length', tip: 'Measure and draw: length, angle, ellipse, rectangle, freehand, arrow, text, lesion volume', run: (b) => measureMenu(b), caret: true },
-  { id: 'crosshair', label: 'Crosshair', icon: 'crosshair', tip: 'Crosshair: link a point across views; rotate MPR planes', key: 'X', tool: 'crosshair' },
+  { id: 'crosshair', label: 'Crosshair', icon: 'crosshair', tip: 'Crosshair: click to move the centre. In MPR, drag a line to slide it, or its round handle to tilt the other views', key: 'X', tool: 'crosshair' },
   '|',
   { id: 'presets', label: 'Window', icon: 'presets', tip: 'Window presets: lung, bone, brain, soft tissue and more', key: '1–8', run: (b) => presetsMenu(b), caret: true },
-  { id: 'q-1', label: 'Soft tissue', icon: '', tip: 'Soft tissue window  W 400 L 40', key: '1', run: () => applyPreset('1') },
-  { id: 'q-2', label: 'Lung', icon: '', tip: 'Lung window  W 1500 L −600', key: '2', run: () => applyPreset('2') },
-  { id: 'q-3', label: 'Bone', icon: '', tip: 'Bone window  W 1800 L 400', key: '3', run: () => applyPreset('3') },
-  { id: 'q-4', label: 'Brain', icon: '', tip: 'Brain window  W 80 L 40', key: '4', run: () => applyPreset('4') },
   { id: 'image', label: 'Image', icon: 'palette', tip: 'Colour map, invert, rotate and flip', run: (b) => imageMenu(b), caret: true },
   { id: 'reset', label: 'Reset', icon: 'reset', tip: 'Reset view', key: 'F', run: () => withVp((v) => v.resetView()) },
   { id: 'cine', label: 'Cine', icon: 'play', tip: 'Play / stop cine', key: 'Space', run: () => toggleCine() },
@@ -497,6 +493,16 @@ function fullscreen() {
 function viewportMenu(v: Viewport, x: number, y: number, annId: string | null) {
   activate(v);
   menuAt(x, y, (m) => {
+    const gp = v.mode === 'stack' ? v.pointAtClient(x, y) : null;
+    const gHit = gp ? growthAt(gp, v) : null;
+    if (gHit) {
+      const g = segs.get(gHit)!;
+      m.append(menuHead(g.label),
+        ...(growEdits.has(gHit) ? [menuItem('Adjust outline…', () => { const e = growEdits.get(gHit)!; growCard(e.res, e.ctx); })] : []),
+        menuItem('Delete outline', () => deleteGrowth(gHit), { key: 'Del', icon: icon('trash'), danger: true }),
+        ...(growSegs().length > 1 ? [menuItem('Delete all lesion outlines', () => { clearGrowths(); showToast('Lesion outlines deleted'); }, { danger: true })] : []),
+        h('hr'));
+    }
     if (annId) {
       const a = annotations.list.find((q) => q.id === annId);
       if (a) m.append(menuHead(KIND_LABEL[a.kind]),
@@ -613,7 +619,7 @@ async function toggleMpr() {
   mprSaved = visible().map((x) => ({ rows, cols, series: x.mode === 'stack' ? x.series : undefined, index: x.index }));
   const center = v!.img?.geo ? v!.imgToPatient(v!.img.w / 2, v!.img.h / 2) : volumeCenter(vol);
   const c = volumeCenter(vol);
-  app.mpr = { vol, center: [c[0], c[1], center[2]], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1], slab: 0, mode: 'mip', version: 0 };
+  app.mpr = { vol, center: [c[0], c[1], center[2]], P: mprAxes(), slab: 0, mode: 'mip', version: 0 };
   ($('slab-mm') as HTMLSelectElement).value = '0';
   saved = null;
   setLayout(2, 2);
@@ -621,11 +627,12 @@ async function toggleMpr() {
   viewports[3].setExtra(new VRView(vol), s);
   activate(viewports[0]);
   setTool('crosshair');
+  showToast('Drag a coloured line to move it. Drag a round handle on a line to tilt the other views.');
   updateToolbar();
 }
 function resetMprPlanes() {
   const m = app.mpr; if (!m) return;
-  m.X = [1, 0, 0]; m.Y = [0, 1, 0]; m.Z = [0, 0, 1]; m.center = volumeCenter(m.vol); m.version++;
+  m.P = mprAxes(); m.center = volumeCenter(m.vol); m.version++;
   app.emit('mpr');
 }
 function exitMpr() {
@@ -828,26 +835,59 @@ function segMenu(s: Series, anchor: HTMLElement) {
 // ---------------- lesion volume (semi-automatic region growing) ----------------
 const GROW_COLORS: [number, number, number][] = [[255, 128, 40], [255, 230, 70], [190, 120, 255], [60, 210, 255], [255, 110, 200]];
 let growN = 0;
+/** Lesions made with the lesion tool, with what is needed to adjust them later. */
+const growEdits = new Map<string, { res: GrowResult; ctx: GrowContext }>();
+/** The lesion whose card is open: clicking again moves its starting point instead of adding a lesion. */
+let growEditing: string | null = null;
 const growSegs = () => [...segs.values()].filter((x) => x.uid.startsWith('grow:'));
-function clearGrowths() { for (const g of growSegs()) segs.delete(g.uid); document.getElementById('grow-card')?.remove(); segChanged(); }
+function closeGrowCard() { document.getElementById('grow-card')?.remove(); growEditing = null; }
+function clearGrowths() { for (const g of growSegs()) segs.delete(g.uid); growEdits.clear(); closeGrowCard(); segChanged(); }
+function deleteGrowth(uid: string) {
+  const g = segs.get(uid); if (!g) return;
+  segs.delete(uid); growEdits.delete(uid);
+  if (growEditing === uid) closeGrowCard();
+  segChanged(); showToast(`${g.label} deleted`);
+}
+/** The lesion-tool outline under patient point p, if any. */
+function growthAt(p: V3, v: Viewport): string | null {
+  const slab = Math.max(1, (v.img?.tol ?? 1));
+  for (const g of growSegs()) if (g.segments.some((sg) => distanceTo(sg, p, slab, 3) === 0)) return g.uid;
+  return null;
+}
 async function growAt(v: Viewport, p: V3) {
   const s = v.series; if (!s || s.kind !== 'image') return;
+  // clicking inside an existing outline opens it for adjusting
+  const hit = growthAt(p, v);
+  if (hit && growEdits.has(hit)) { const e = growEdits.get(hit)!; growCard(e.res, e.ctx); return; }
   const why = canBuildVolume(s);
   if (why) { showToast(`Lesion volume needs a CT or MRI stack: ${why.toLowerCase()}`, 'err'); return; }
   let vol: Volume;
   try { vol = await getVolume(s); } catch (e: any) { showToast(e.message, 'err'); return; }
-  const ctx = growContext(vol, p, 60);
+  const cur = growEditing ? growEdits.get(growEditing) : undefined;
+  const ctx = growContext(vol, p, cur?.ctx.vol === vol ? cur.ctx.maxR : 60);
   if (!ctx) { showToast('Click inside the scan'); return; }
+  if (cur && cur.ctx.vol === vol) {
+    // adjust the open lesion: start again from the new point, keeping its name and colour
+    const old = cur.res.seg;
+    const res = regionGrow(ctx, autoTolerance(ctx), old.label, old.segments[0].color);
+    res.seg.uid = old.uid; res.seg.segments[0].label = old.label;
+    segs.set(old.uid, res.seg); growEdits.set(old.uid, { res, ctx }); segChanged();
+    growCard(res, ctx);
+    showToast(`Started ${old.label} again from where you clicked. Use “New lesion” to measure another one.`);
+    return;
+  }
   const n = ++growN;
   const res = regionGrow(ctx, autoTolerance(ctx), `Lesion ${n}`, GROW_COLORS[(n - 1) % GROW_COLORS.length]);
-  segs.set(res.seg.uid, res.seg); segChanged();
+  segs.set(res.seg.uid, res.seg); growEdits.set(res.seg.uid, { res, ctx }); segChanged();
   growCard(res, ctx);
 }
 function growCard(first: GrowResult, ctx0: GrowContext) {
   let ctx = ctx0;
   const vol = ctx.vol;
-  document.getElementById('grow-card')?.remove();
+  closeGrowCard();
   let res = first;
+  const uid = first.seg.uid;
+  growEditing = uid;
   const ct = vol.series.modality === 'CT';
   const unit = ct ? ' HU' : '';
   const maxTol = Math.round(ct ? 300 : 0.5 * (vol.max - vol.min));
@@ -875,7 +915,7 @@ function growCard(first: GrowResult, ctx0: GrowContext) {
     t = window.setTimeout(() => {
       if (Math.abs(+size.value / 2 - ctx.maxR) > 0.1) ctx = growContext(vol, res.seed, +size.value / 2) ?? ctx;
       const r = regionGrow(ctx, +slider.value, res.seg.label, res.seg.segments[0].color);
-      segs.delete(res.seg.uid); res = r; segs.set(r.seg.uid, r.seg); segChanged(); show();
+      r.seg.uid = uid; res = r; segs.set(uid, r.seg); growEdits.set(uid, { res, ctx }); segChanged(); show();
     }, 120);
   };
   size.oninput = regrow;
@@ -884,19 +924,22 @@ function growCard(first: GrowResult, ctx0: GrowContext) {
     insertText(`${res.seg.label}: volume ${fmt(res.ml)} ml; longest in-plane diameter ${Math.round(res.longAxial)} mm; through-plane extent ${Math.round(res.height)} mm (semi-automatic region growing, ${Math.round(res.mean)}${unit} ± ${Math.round(res.tol)}${unit}).`);
     openTab('notes');
   };
-  const del = () => { segs.delete(res.seg.uid); segChanged(); card.remove(); };
+  const del = () => deleteGrowth(uid);
+  const done = () => closeGrowCard();
   const card = h('section', { id: 'grow-card', class: 'grow-card', 'aria-label': 'Lesion volume' },
     h('header', {}, h('span', { class: 'swatch', style: { background: `rgb(${res.seg.segments[0].color.join(',')})` } }), h('b', {}, res.seg.label),
-      h('button', { class: 'ib', 'aria-label': 'Close', 'data-tip': 'Done (keeps the outline)', html: icon('close'), onclick: () => card.remove() })),
+      h('button', { class: 'ib', 'aria-label': 'Delete this outline', 'data-tip': 'Delete this outline (Delete key)', html: icon('trash'), onclick: del }),
+      h('button', { class: 'ib', 'aria-label': 'Close', 'data-tip': 'Done (keeps the outline)', html: icon('close'), onclick: done })),
     stats,
     h('label', { class: 'gc-tol' }, h('span', {}, 'Tolerance'), slider, tolLbl),
     h('label', { class: 'gc-tol' }, h('span', {}, 'Max size'), size, sizeLbl),
-    h('p', { class: 'muted small' }, 'Too small? Raise the tolerance. Spilling into other organs? Lower the tolerance or the maximum size. Scroll through every slice to check the outline.'),
+    h('p', { class: 'muted small' }, 'Too small? Raise the tolerance. Spilling into other organs? Lower the tolerance or the maximum size. Missed the middle? Click inside the lesion again to restart from there. Scroll through every slice to check the outline.'),
     warn,
     h('div', { class: 'cc-row' },
       h('button', { class: 'btn sm primary', onclick: report }, 'Add to report'),
+      h('button', { class: 'btn sm', 'data-tip': 'Keep this one; your next click starts another lesion', onclick: () => { done(); showToast('Click inside the next lesion'); } }, 'New lesion'),
       h('button', { class: 'btn sm', onclick: del }, 'Delete'),
-      h('button', { class: 'btn sm', onclick: () => card.remove() }, 'Done')),
+      h('button', { class: 'btn sm', onclick: done }, 'Done')),
     h('p', { class: 'cc-src' }, 'A semi-automatic estimate, not a diagnostic measurement.'));
   $('main').append(card);
   show();
@@ -1912,7 +1955,7 @@ document.addEventListener('keydown', (e) => {
     case '?': helpDialog(); break;
     case 'Enter': if (v) toggleMax(v); break;
     case 'Tab': { e.preventDefault(); const vis = visible().filter((x) => !x.root.classList.contains('max-hidden')); const i = vis.indexOf(v!); activate(vis[(i + (e.shiftKey ? vis.length - 1 : 1)) % vis.length]); break; }
-    case 'Delete': case 'Backspace': if (v?.selected) { annotations.remove(v.selected); v.selected = null; } break;
+    case 'Delete': case 'Backspace': if (v?.selected) { annotations.remove(v.selected); v.selected = null; } else if (growEditing) deleteGrowth(growEditing); break;
     case 'Escape': if (app.pick) { endQuiz(); showToast('Quiz paused'); } for (const x of viewports) { x.cancelDraft(); x.selected = null; x.draw(); } closeMenu(); break;
     default:
       if (k === '9') autoContrast();
@@ -1949,6 +1992,11 @@ function drawIcon() {
     g.fillStyle = col; g.beginPath(); g.roundRect(44 + i * 44, 52, 36, 152, 10); g.fill();
   });
   return c.toDataURL('image/png');
+}
+
+/** Standard orthogonal panes: axial (right = patient left-right, down = posterior), coronal and sagittal (down = feet). */
+function mprAxes(): MprState['P'] {
+  return [{ u: [1, 0, 0], v: [0, 1, 0] }, { u: [1, 0, 0], v: [0, 0, -1] }, { u: [0, 1, 0], v: [0, 0, -1] }];
 }
 
 // ---------------- start ----------------
