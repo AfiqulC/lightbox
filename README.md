@@ -1,0 +1,26 @@
+# Lightbox
+
+A free DICOM viewer for teaching and home use, with PACS-style tools, anonymisation, MPR, 3D, PET/CT fusion, real teaching cases, quiz mode, case notes and a semi-automatic lesion volume tool.
+
+**Not for diagnostic use.** Everything runs in the browser: scans and notes stay on the computer that opens them and are never uploaded.
+
+## For Claude (or anyone picking this up)
+
+- Stack: Vite + TypeScript, plain DOM, canvas 2D, WebGL2 for 3D. Custom DICOM parser in `src/dicom/`. JPEG-LS and JPEG 2000 decoders ship as JS in `public/codecs/`.
+- Build: `npm install`, then `npx tsc --noEmit && npx vite build`. The app is in `dist/`.
+- Try it locally: `npx vite preview --port 4173`.
+- Published as a Claude artifact ("Lightbox DICOM Viewer"). Republish every file in `dist/`. The host does not serve `.zip` or `.dcm` files, so teaching cases are ZIPs wrapped as base64 JS modules (`scripts/cases/tojs.mjs`).
+- Teaching cases: `src/cases.ts` holds the descriptions, `public/cases/` the data. `scripts/cases/README.md` lists the sources: The Cancer Imaging Archive via NCI Imaging Data Commons, CC BY licences, with collection, patient and DOI for each case.
+
+## Main source files
+
+| File | What it does |
+| --- | --- |
+| `src/main.ts` | App shell: toolbar, study browser, cases, quiz, notes, layouts, shortcuts |
+| `src/viewport.ts` | One image viewport: drawing, tools, measurements, outlines, fusion |
+| `src/model.ts` | Studies, series and images from DICOM files |
+| `src/volume.ts`, `src/vr.ts` | 3D volume, MPR resampling, WebGL volume rendering |
+| `src/seg.ts` | DICOM Segmentation (expert outlines) |
+| `src/grow.ts` | Lesion volume by region growing |
+| `src/anon.ts` | Anonymisation |
+| `src/casenotes.ts`, `src/protocols.ts`, `src/present.ts` | Case notes, saved layouts, presenting mode |
