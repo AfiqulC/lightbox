@@ -2,7 +2,7 @@
 // overlays, reference lines and measurement tools.
 import { Image, Series, getFrame, isDecoded, cacheEvents } from './model';
 import { V3, add, cross, dot, len, madd, mul, norm, orientLabel, rotate, sub } from './math';
-import { app, Tool, PRESETS } from './state';
+import { app, Tool, matchPreset } from './state';
 import { resample, volumeCenter, toVoxel } from './volume';
 import { Ann, AnnKind, POINTS_NEEDED, annotations, newId } from './annotations';
 import { T } from './dicom/dict';
@@ -452,6 +452,7 @@ export class Viewport {
     g.fillStyle = '#000'; g.fillRect(0, 0, cw, ch);
     this.updateCorners();
     this.chrome();
+    if (this === activeRef) app.emit('wl');
     if (this.mode === 'doc' || this.mode === 'vr' || this.mode === 'empty') return;
     if (!this.img) {
       g.fillStyle = '#9aa3ad'; g.font = `${13 * this.dpr}px Inter, system-ui, sans-serif`; g.textAlign = 'center';
@@ -736,7 +737,7 @@ export class Viewport {
     }
     if (this.cineTimer) lines.push(`Cine ${this.fps} fps`);
     C.bl.textContent = lines.join('\n');
-    const pre = im && !im.color && s.modality === 'CT' ? PRESETS.find((p) => Math.abs(p.ww - this.ww) < 0.5 && Math.abs(p.wc - this.wc) < 0.5)?.name : '';
+    const pre = im && !im.color && s.modality === 'CT' ? matchPreset(this.ww, this.wc)?.name : '';
     C.br.textContent = im ? [pre || '', `W ${round(this.ww)}  L ${round(this.wc)}`, `Zoom ${(this.zoomFactor() * 100).toFixed(0)}%`, im.color ? 'Colour' : ''].filter(Boolean).join('\n') : '';
     // orientation markers
     if (im?.geo && app.overlays) {

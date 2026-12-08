@@ -2,7 +2,7 @@ import './styles.css';
 import { unzip } from 'fflate';
 import { Library, Series, Study, Image, getFrame, tryParse, fmtPN, cacheEvents } from './model';
 import { Viewport, viewports, activeVp, setActiveVp, redrawAll, fmtDate, relink } from './viewport';
-import { app, PRESETS, Tool } from './state';
+import { app, PRESETS, PRESET_GROUPS, Preset, matchPreset, Tool } from './state';
 import { icon } from './icons';
 import { h, menu, menuAt, menuHead, menuItem, closeMenu, showToast, isTyping, dialog, initTips } from './ui';
 import { annotations, KIND_LABEL } from './annotations';
@@ -142,7 +142,11 @@ const TOOLS: (TB | '|' | '>')[] = [
   { id: 'more', label: 'More', icon: 'probe', tip: 'Cobb angle, point value, arrow, text', run: (b) => moreMenu(b), caret: true },
   { id: 'crosshair', label: 'Crosshair', icon: 'crosshair', tip: 'Crosshair: link a point across views; rotate MPR planes', key: 'X', tool: 'crosshair' },
   '|',
-  { id: 'presets', label: 'Presets', icon: 'presets', tip: 'Window presets', key: '1–9', run: (b) => presetsMenu(b), caret: true },
+  { id: 'presets', label: 'Window', icon: 'presets', tip: 'Window presets: lung, bone, brain, soft tissue and more', key: '1–8', run: (b) => presetsMenu(b), caret: true },
+  { id: 'q-1', label: 'Soft tissue', icon: '', tip: 'Soft tissue window  W 400 L 40', key: '1', run: () => applyPreset('1') },
+  { id: 'q-2', label: 'Lung', icon: '', tip: 'Lung window  W 1500 L −600', key: '2', run: () => applyPreset('2') },
+  { id: 'q-3', label: 'Bone', icon: '', tip: 'Bone window  W 1800 L 400', key: '3', run: () => applyPreset('3') },
+  { id: 'q-4', label: 'Brain', icon: '', tip: 'Brain window  W 80 L 40', key: '4', run: () => applyPreset('4') },
   { id: 'invert', label: 'Invert', icon: 'invert', tip: 'Invert greyscale', key: 'I', run: () => withVp((v) => { v.invert = !v.invert; v.draw(); }) },
   { id: 'orient', label: 'Orient', icon: 'rotate', tip: 'Rotate and flip', run: (b) => orientMenu(b), caret: true },
   { id: 'reset', label: 'Reset', icon: 'reset', tip: 'Reset view', key: 'F', run: () => withVp((v) => v.resetView()) },
@@ -166,6 +170,17 @@ const tbButtons = new Map<string, HTMLButtonElement>();
 for (const t of TOOLS) {
   if (t === '|') { toolsEl.appendChild(h('div', { class: 'sep' })); continue; }
   if (t === '>') { toolsEl.appendChild(h('div', { class: 'spacer' })); continue; }
+  if (t.id === 'presets') {
+    const b = h('button', { class: 'tb-pill', id: 'tb-presets', 'data-tip': t.tip, 'data-key': t.key, 'aria-label': 'Window presets', 'aria-haspopup': 'menu' },
+      h('small', {}, 'Window'), h('span', { class: 'wl-name' }, '—'), h('i', { html: '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>' })) as HTMLButtonElement;
+    b.onclick = () => t.run?.(b);
+    tbButtons.set(t.id, b); toolsEl.appendChild(b); continue;
+  }
+  if (t.id.startsWith('q-')) {
+    const b = h('button', { class: 'tb-q', id: 'tb-' + t.id, 'data-tip': t.tip, 'data-key': t.key, 'aria-pressed': 'false' }, t.label) as HTMLButtonElement;
+    b.onclick = () => t.run?.(b);
+    tbButtons.set(t.id, b); toolsEl.appendChild(b); continue;
+  }
   const b = h('button', { class: 'tb' + (t.caret ? ' caret' : ''), id: 'tb-' + t.id, 'data-tip': t.tip, 'data-key': t.key, 'aria-label': t.label + (t.key ? ` (${t.key})` : ''), html: icon(t.icon) + `<span>${t.label}</span>` }) as HTMLButtonElement;
   b.onclick = () => { if (t.tool) setTool(t.tool); else t.run?.(b); };
   if (t.tool) b.setAttribute('aria-pressed', 'false');
@@ -205,6 +220,7 @@ function updateToolbar() {
   slabEl.hidden = !app.mpr;
   const has = !!v && (v.mode === 'stack' || v.mode === 'mpr');
   for (const id of ['presets', 'invert', 'orient', 'reset']) tbButtons.get(id)!.toggleAttribute('disabled', !has);
+  updateWLLabel();
   tbButtons.get('cine')!.toggleAttribute('disabled', !(v?.mode === 'stack' && v.count > 1));
   const canVol = !!v?.series && v.series.kind === 'image' && !canBuildVolume(v.series);
   tbButtons.get('vr')!.toggleAttribute('disabled', !canVol && !app.mpr);
@@ -242,24 +258,57 @@ const orientItems = () => [
 ];
 function orientMenu(b: HTMLElement) { menu(b, (m) => m.append(...orientItems())); }
 
+const isCT = (v?: Viewport | null) => v?.series?.modality === 'CT' && !!v.img && !v.img.color;
+let wlLabel = '';
+function updateWLLabel() {
+  const v = activeVp();
+  const has = !!v?.img && (v.mode === 'stack' || v.mode === 'mpr');
+  const ct = isCT(v);
+  const p = has && ct ? matchPreset(v!.ww, v!.wc) : undefined;
+  const name = !has ? '—' : p ? p.name : `W ${Math.round(v!.ww)}  L ${Math.round(v!.wc)}`;
+  const key = name + '|' + ct + '|' + (p?.key ?? '');
+  if (key === wlLabel) return;
+  wlLabel = key;
+  const pill = tbButtons.get('presets');
+  if (pill) { pill.querySelector('.wl-name')!.textContent = name; pill.classList.toggle('custom', has && !p); }
+  for (const k of ['1', '2', '3', '4']) {
+    const b = tbButtons.get('q-' + k);
+    if (!b) continue;
+    b.toggleAttribute('disabled', !ct);
+    const on = !!p && p.key === k;
+    b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+  }
+}
+app.listeners.add((w) => { if (w === 'wl') updateWLLabel(); });
+const sameWL = (v: Viewport | null, p: { ww: number; wc: number }) => !!v && Math.abs(v.ww - p.ww) < 0.5 && Math.abs(v.wc - p.wc) < 0.5;
+function setPreset(p: { ww: number; wc: number }) { applyWL((x) => { x.ww = p.ww; x.wc = p.wc; }); }
 function presetItems(): HTMLElement[] {
   const v = activeVp();
-  const ct = v?.series?.modality === 'CT' || v?.mode === 'mpr' && v.series?.modality === 'CT';
-  const out: HTMLElement[] = [
+  const ct = isCT(v);
+  const out: HTMLElement[] = [];
+  if (ct) {
+    for (const g of PRESET_GROUPS) {
+      out.push(menuHead(g));
+      for (const p of PRESETS.filter((x) => x.group === g)) out.push(presetRow(p, v));
+    }
+  } else if (v?.img) {
+    out.push(h('div', { class: 'mnote' }, 'Lung, bone and brain windows use CT numbers (HU), so they apply to CT only. For this image use Default or Auto.'));
+  }
+  out.push(menuHead('General'),
     menuItem('Default (from file)', () => applyPreset('0'), { key: '0' }),
     menuItem('Auto contrast', () => autoContrast(), { key: '9' }),
-    menuItem('Full range', () => applyWL((x) => { x.ww = Math.max(1, x.img!.max - x.img!.min); x.wc = (x.img!.max + x.img!.min) / 2; })),
-  ];
-  if (ct) {
-    out.push(menuHead('CT'));
-    for (const p of PRESETS) out.push(menuItem(`${p.name}`, () => applyPreset(p.key), { key: p.key, on: !!v && Math.abs(v.ww - p.ww) < 0.5 && Math.abs(v.wc - p.wc) < 0.5 }));
-  }
+    menuItem('Full range', () => applyWL((x) => { x.ww = Math.max(1, x.img!.max - x.img!.min); x.wc = (x.img!.max + x.img!.min) / 2; })));
   if (prefs.userPresets.length) {
     out.push(menuHead('My presets'));
-    for (const p of prefs.userPresets) out.push(menuItem(`${p.name}  ${p.ww}/${p.wc}`, () => applyWL((x) => { x.ww = p.ww; x.wc = p.wc; })));
+    for (const p of prefs.userPresets) out.push(presetRow({ ...p, group: 'Mine' }, v));
   }
   out.push(h('hr'), menuItem('Type a window…', () => customWL()));
   return out;
+}
+function presetRow(p: Preset, v: Viewport | null) {
+  const on = sameWL(v, p);
+  return h('button', { role: 'menuitemradio', 'aria-checked': String(on), class: 'prow' + (on ? ' on' : ''), onclick: () => { closeMenu(); setPreset(p); } },
+    h('span', { class: 'mi' }, p.name), h('span', { class: 'wlv' }, `${p.ww} / ${p.wc}`), p.key ? h('kbd', {}, p.key) : h('span', { class: 'kbd-sp' }));
 }
 function presetsMenu(b: HTMLElement) { menu(b, (m) => m.append(...presetItems())); }
 function applyWL(f: (v: Viewport) => void) {
@@ -273,7 +322,11 @@ function applyWL(f: (v: Viewport) => void) {
 function applyPreset(k: string) {
   applyWL((v) => {
     if (k === '0') { v.ww = v.img!.ww; v.wc = v.img!.wc; if (v.mode === 'mpr') { v.ww = app.mpr!.vol.ww; v.wc = app.mpr!.vol.wc; } }
-    else { const p = PRESETS.find((x) => x.key === k); if (!p) return; v.ww = p.ww; v.wc = p.wc; }
+    else {
+      const p = PRESETS.find((x) => x.key === k); if (!p) return;
+      if (!isCT(v)) { showToast(`${p.name} window is for CT. Use Auto (9) or Default (0) for this image.`); return; }
+      v.ww = p.ww; v.wc = p.wc;
+    }
   });
 }
 /** Window from the 1st–99th percentile of the visible image. */
@@ -362,10 +415,11 @@ function viewportMenu(v: Viewport, x: number, y: number, annId: string | null) {
     }
     if (v.mode === 'stack' || v.mode === 'mpr') {
       const chip = (label: string, f: () => void, on = false, tip?: string) => h('button', { class: 'chip' + (on ? ' on' : ''), 'data-tip': tip, onclick: () => { closeMenu(); f(); } }, label);
-      const ct = v.series?.modality === 'CT';
+      const ct = isCT(v);
       const chips = h('div', { class: 'chips' },
         chip('Default', () => applyPreset('0'), false, 'Window from the file (0)'), chip('Auto', () => autoContrast(), false, 'Auto contrast (9)'),
-        ...(ct ? PRESETS.map((p) => chip(p.name, () => applyPreset(p.key), Math.abs(v.ww - p.ww) < 0.5 && Math.abs(v.wc - p.wc) < 0.5, `W ${p.ww} L ${p.wc} (${p.key})`)) : []),
+        ...(ct ? PRESETS.filter((p) => p.key || sameWL(v, p)).map((p) => chip(p.name, () => setPreset(p), sameWL(v, p), `W ${p.ww} L ${p.wc}${p.key ? ` (${p.key})` : ''}`)) : []),
+        ...(ct ? [chip('More…', () => menuAt(x, y, (mm) => mm.append(...presetItems())), false, 'All standard windows')] : []),
         ...prefs.userPresets.map((p) => chip(p.name, () => applyWL((x) => { x.ww = p.ww; x.wc = p.wc; }), false, `W ${p.ww} L ${p.wc}`)),
         chip('Custom…', () => customWL()));
       const ib = (name: string, tip: string, f: () => void, on = false) => h('button', { class: 'ib' + (on ? ' on' : ''), 'data-tip': tip, 'aria-label': tip, html: icon(name), onclick: () => { closeMenu(); f(); } });

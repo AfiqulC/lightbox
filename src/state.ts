@@ -24,13 +24,24 @@ export const app = {
   emit(what: string) { for (const l of this.listeners) l(what); },
 };
 
-export const PRESETS: { key: string; name: string; ww: number; wc: number }[] = [
-  { key: '1', name: 'Soft tissue', ww: 400, wc: 40 },
-  { key: '2', name: 'Lung', ww: 1500, wc: -600 },
-  { key: '3', name: 'Bone', ww: 1800, wc: 400 },
-  { key: '4', name: 'Brain', ww: 80, wc: 40 },
-  { key: '5', name: 'Subdural', ww: 200, wc: 80 },
-  { key: '6', name: 'Stroke', ww: 40, wc: 40 },
-  { key: '7', name: 'Liver', ww: 150, wc: 30 },
-  { key: '8', name: 'Mediastinum', ww: 350, wc: 50 },
+/** Standard CT windows (width / level in HU). Keys 1–8 are keyboard shortcuts. */
+export interface Preset { key?: string; name: string; ww: number; wc: number; group: string; quick?: boolean }
+export const PRESETS: Preset[] = [
+  { key: '1', name: 'Soft tissue', ww: 400, wc: 40, group: 'Body', quick: true },
+  { key: '2', name: 'Lung', ww: 1500, wc: -600, group: 'Chest', quick: true },
+  { key: '3', name: 'Bone', ww: 1800, wc: 400, group: 'Bone', quick: true },
+  { key: '4', name: 'Brain', ww: 80, wc: 40, group: 'Head', quick: true },
+  { key: '5', name: 'Subdural', ww: 200, wc: 80, group: 'Head' },
+  { key: '6', name: 'Stroke', ww: 40, wc: 40, group: 'Head' },
+  { key: '7', name: 'Liver', ww: 150, wc: 30, group: 'Body' },
+  { key: '8', name: 'Mediastinum', ww: 350, wc: 50, group: 'Chest' },
+  { name: 'Posterior fossa', ww: 150, wc: 40, group: 'Head' },
+  { name: 'Head & neck soft tissue', ww: 350, wc: 40, group: 'Head' },
+  { name: 'Temporal bone', ww: 2800, wc: 600, group: 'Bone' },
+  { name: 'Spine soft tissue', ww: 250, wc: 50, group: 'Bone' },
+  { name: 'Abdomen', ww: 350, wc: 50, group: 'Body' },
+  { name: 'Angio (CTA)', ww: 600, wc: 170, group: 'Body' },
+  { name: 'Lung (high contrast)', ww: 1000, wc: -700, group: 'Chest' },
 ];
+export const PRESET_GROUPS = ['Head', 'Chest', 'Body', 'Bone'];
+export const matchPreset = (ww: number, wc: number) => PRESETS.find((p) => Math.abs(p.ww - ww) < 0.5 && Math.abs(p.wc - wc) < 0.5);
