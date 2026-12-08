@@ -213,12 +213,16 @@ export function getFrame(img: Image): Promise<Frame> {
   order.push(img.id);
   p.then((f) => {
     const n = f.data.byteLength; sizes.set(img.id, n); cachedBytes += n;
+    cacheEvents.version++; cacheEvents.notify();
     while (cachedBytes > MAX_CACHE && order.length > 1) {
       const k = order.shift()!; cache.delete(k); cachedBytes -= sizes.get(k) ?? 0; sizes.delete(k);
     }
   }, () => { cache.delete(img.id); });
   return p;
 }
+/** True when the frame is decoded and in memory. */
+export const isDecoded = (id: string) => sizes.has(id);
+export const cacheEvents = { version: 0, notify: () => {} };
 export function dropFromCache(prefix: string) {
   for (const k of [...cache.keys()]) if (k.startsWith(prefix)) { cache.delete(k); cachedBytes -= sizes.get(k) ?? 0; sizes.delete(k); }
 }

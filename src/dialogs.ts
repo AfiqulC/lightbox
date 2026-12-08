@@ -271,12 +271,15 @@ const safe = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 50) || '
 export function helpDialog() {
   const d = dialog('Shortcuts and mouse', { narrow: true });
   const rows: [string, string][] = [
-    ['Left drag', 'Active tool'], ['Right drag / Ctrl+drag', 'Zoom'], ['Middle drag / Shift+drag', 'Pan'], ['Wheel', 'Scroll slices'],
-    ['Ctrl+wheel', 'Zoom at pointer'], ['Two fingers', 'Pinch to zoom and pan'], ['Double-click', 'Maximise / restore viewport'],
-    ['W  P  Z  S  M', 'Window, pan, zoom, scroll, magnifier'], ['L  A  C  E  R  V', 'Length, angle, Cobb, ellipse, rectangle, probe'],
-    ['X', 'Crosshair (link point across views)'], ['↑ ↓  PgUp PgDn  Home End', 'Move through slices'], ['1 – 8', 'Window presets (CT)'],
-    ['0  /  9', 'Default window  /  full range'], ['I', 'Invert'], ['[  ]', 'Rotate left / right'], ['H  J', 'Flip horizontal / vertical'],
-    ['F', 'Reset view'], ['Space', 'Play / stop cine'], ['T', 'Tag browser'], ['O', 'Overlays on / off'], ['Tab', 'Next viewport'],
+    ['Left drag', 'Active tool (shown in the status bar)'], ['Right drag / Ctrl+drag', 'Zoom'], ['Right click', 'Menu: presets, orientation, copy, save, tags'],
+    ['Middle drag / Shift+drag', 'Pan'], ['Wheel', 'Scroll slices'], ['Ctrl+wheel', 'Zoom at pointer'], ['Two fingers', 'Pinch to zoom and pan'],
+    ['Double-click  /  Enter', 'Maximise / restore viewport'], ['Slice bar (right edge)', 'Drag to move through the series; shading shows loaded images'],
+    ['W  P  Z  S  M', 'Window, pan, zoom, scroll, magnifier'], ['L  A  C  E  R  V', 'Length, angle, Cobb, ellipse, rectangle, point value'],
+    ['X', 'Crosshair (link a point across views)'], ['↑ ↓  PgUp PgDn  Home End', 'Move through slices'], ['← →', 'Previous / next series'],
+    ['1 – 8', 'CT window presets'], ['0  /  9', 'Default window  /  auto contrast'], ['+  −', 'Zoom in / out'], ['I', 'Invert'],
+    ['[  ]', 'Rotate left / right'], ['H  J', 'Flip horizontal / vertical'], ['F', 'Reset view'], ['Space', 'Play / stop cine'],
+    ['K', 'Link / unlink scrolling'], ['G', 'Reference lines on / off'], ['Shift+M', 'MPR'], ['T', 'Tag browser'], ['O', 'Overlay text on / off'],
+    ['B', 'Show / hide study browser'], ['N', 'Study list'], ['Ctrl+O', 'Open files'], ['Tab', 'Next viewport'],
     ['Del', 'Delete selected measurement'], ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'], ['Esc', 'Cancel'],
   ];
   d.body.append(h('table', { class: 'tags' }, h('tbody', {}, ...rows.map(([k, v]) => h('tr', {}, h('td', {}, h('span', { class: 'kbd' }, k)), h('td', {}, v))))),

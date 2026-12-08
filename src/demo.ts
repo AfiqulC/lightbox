@@ -39,7 +39,7 @@ function paint(vol: Int16Array, nx: number, ny: number, nz: number, px: number, 
   }
 }
 
-function headObjects(): Obj[] {
+function headObjects(prior = false): Obj[] {
   const o: Obj[] = [
     { c: [0, 0, 0], r: [80, 100, 95], hu: 30 }, // scalp
     { c: [0, 0, 0], r: [76, 95, 90], hu: 1250 }, // outer table
@@ -62,9 +62,11 @@ function headObjects(): Obj[] {
     { c: [0, -82, -5], r: [18, 8, 10], hu: -950 }, // frontal sinus
     { c: [-48, 30, -60], r: [10, 12, 9], hu: -700 }, { c: [48, 30, -60], r: [10, 12, 9], hu: -700 }, // mastoid air cells
     // pathology for teaching
-    { c: [34, 22, 28], r: [11, 13, 10], hu: 72 }, // intraparenchymal haemorrhage (left parietal)
-    { c: [34, 22, 28], r: [16, 18, 15], hu: 22, shell: 0.25 }, // oedema rim
-    { c: [-40, -38, 12], r: [14, 18, 16], hu: 16 }, // infarct (right frontal)
+    ...(prior ? [] : [
+      { c: [34, 22, 28], r: [11, 13, 10], hu: 72 }, // intraparenchymal haemorrhage (left parietal), new since the prior
+      { c: [34, 22, 28], r: [16, 18, 15], hu: 22, shell: 0.25 }, // oedema rim
+    ] as Obj[]),
+    prior ? { c: [-40, -38, 12], r: [10, 13, 11], hu: 24 } : { c: [-40, -38, 12], r: [14, 18, 16], hu: 16 }, // infarct (right frontal): evolving
     { c: [-8, 30, 30], r: [3, 3, 3], hu: 320 }, // calcification
   ];
   return o;
@@ -187,6 +189,11 @@ export async function makeDemo(progress: (f: number, label: string) => void): Pr
   const head = { study: uid(), series: uid(), fr: uid(), name: 'DEMO^HEAD PHANTOM', id: 'DEMO-001', desc: 'CT Head (teaching phantom)', sdesc: 'Axial 1.25 mm', num: 2, mod: 'CT', body: 'HEAD', date };
   let i = 0;
   files.push(...await ctSeries(headObjects(), 256, 150, 0.9, 1.25, head, 40, 80, 5, async () => { progress(0.02 + 0.45 * (++i / 25), 'Building head phantom'); await y(); }));
+  // an earlier, thicker-slice head CT of the same patient, for comparison
+  const d0 = new Date(today.getTime() - 92 * 864e5);
+  const pdate = `${d0.getFullYear()}${String(d0.getMonth() + 1).padStart(2, '0')}${String(d0.getDate()).padStart(2, '0')}`;
+  const prior = { ...head, study: uid(), series: uid(), fr: uid(), desc: 'CT Head (teaching phantom, prior)', sdesc: 'Axial 5 mm', num: 2, date: pdate };
+  files.push(...await ctSeries(headObjects(true), 256, 38, 0.9, 5, prior, 40, 80, 4, async () => { await y(); }));
   progress(0.5, 'Building chest phantom');
   const chest = { study: uid(), series: uid(), fr: uid(), name: 'DEMO^CHEST PHANTOM', id: 'DEMO-002', desc: 'CT Chest/Abdomen (teaching phantom)', sdesc: 'Axial 2.5 mm contrast', num: 3, mod: 'CT', body: 'CHEST', date };
   i = 0;

@@ -1,18 +1,20 @@
 import './styles.css';
 import { unzip } from 'fflate';
-import { Library, Series, Image, getFrame, tryParse, fmtPN } from './model';
-import { Viewport, viewports, activeVp, setActiveVp, redrawAll, fmtDate } from './viewport';
+import { Library, Series, Study, Image, getFrame, tryParse, fmtPN, cacheEvents } from './model';
+import { Viewport, viewports, activeVp, setActiveVp, redrawAll, fmtDate, relink } from './viewport';
 import { app, PRESETS, Tool } from './state';
 import { icon } from './icons';
-import { h, menu, menuItem, closeMenu, showToast, isTyping } from './ui';
+import { h, menu, menuAt, menuHead, menuItem, closeMenu, showToast, isTyping, dialog, initTips } from './ui';
 import { annotations, KIND_LABEL } from './annotations';
-import { tagDialog, anonDialog, exportDialog, helpDialog } from './dialogs';
+import { tagDialog, anonDialog, exportDialog, helpDialog, fmtBytes } from './dialogs';
 import { buildVolume, canBuildVolume, volumeCenter, Volume } from './volume';
 import { saveFile, setToast, desktopInstall } from './platform';
 import { VRView } from './vr';
 import { DicomFile } from './dicom/parser';
+import * as store from './store';
 
 setToast(showToast);
+initTips();
 const lib = new Library();
 const $ = (id: string) => document.getElementById(id)!;
 const grid = $('grid');
@@ -20,13 +22,26 @@ let rows = 1, cols = 1;
 let saved: { rows: number; cols: number } | null = null; // for maximise
 let mprSaved: { rows: number; cols: number; series?: Series; index: number }[] | null = null;
 
+// ---------------- preferences ----------------
+interface Prefs { refLines: boolean; syncScroll: boolean; syncWL: boolean; overlays: boolean; smooth: boolean; keepLibrary: boolean; side: boolean; userPresets: { name: string; ww: number; wc: number }[] }
+const prefs: Prefs = { refLines: true, syncScroll: false, syncWL: false, overlays: true, smooth: true, keepLibrary: true, side: true, userPresets: [] };
+try { Object.assign(prefs, JSON.parse(localStorage.getItem('lb.prefs') || '{}')); } catch { /* ignore */ }
+Object.assign(app, { refLines: prefs.refLines, syncScroll: false, syncWL: prefs.syncWL, overlays: prefs.overlays, smooth: prefs.smooth });
+function savePrefs() {
+  Object.assign(prefs, { refLines: app.refLines, syncWL: app.syncWL, overlays: app.overlays, smooth: app.smooth });
+  try { localStorage.setItem('lb.prefs', JSON.stringify(prefs)); } catch { /* storage unavailable */ }
+}
+
 // ---------------- viewports & layout ----------------
 function makeViewport() {
   const v = new Viewport();
   v.onactivate = (x) => activate(x);
   v.onmaximize = (x) => toggleMax(x);
-  v.onchange = () => { updateEmptyHints(); if (v === activeVp()) { renderMeasures(); markShown(); loadNotes(); } else markShown(); };
+  v.onchange = () => { updateEmptyHints(); if (v === activeVp()) { renderMeasures(); markShown(); loadNotes(); updateStatus(); updateToolbar(); } else markShown(); };
   v.ontext = textPrompt;
+  v.oncontext = viewportMenu;
+  v.onseriesmenu = seriesMenu;
+  v.oncine = () => updateToolbar();
   v.root.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('text/x-series')) { e.preventDefault(); v.root.classList.add('drop-target'); } });
   v.root.addEventListener('dragleave', () => v.root.classList.remove('drop-target'));
   v.root.addEventListener('drop', (e) => {
@@ -59,11 +74,21 @@ function activate(v: Viewport) {
   activeVp()?.root.classList.remove('active');
   setActiveVp(v);
   v.root.classList.add('active');
-  renderMeasures(); markShown(); loadNotes(); updateToolbar();
+  renderMeasures(); markShown(); loadNotes(); updateToolbar(); updateStatus();
+  redrawAll();
 }
 
 function toggleMax(v: Viewport) {
-  if (app.mpr) return;
+  if (app.mpr) {
+    // maximise one MPR pane by hiding the others
+    const max = grid.classList.toggle('mpr-max');
+    viewports.slice(0, 4).forEach((x) => x.root.classList.toggle('max-hidden', max && x !== v));
+    grid.style.gridTemplateRows = max ? 'minmax(0,1fr)' : 'repeat(2, minmax(0,1fr))';
+    grid.style.gridTemplateColumns = max ? 'minmax(0,1fr)' : 'repeat(2, minmax(0,1fr))';
+    activate(v);
+    requestAnimationFrame(() => viewports.slice(0, 4).forEach((x) => x.resize()));
+    return;
+  }
   if (saved) {
     const s = saved; saved = null;
     const from = (v as any)._maxFrom ?? 0;
@@ -77,153 +102,333 @@ function toggleMax(v: Viewport) {
     setLayout(1, 1);
   }
 }
+function clearMprMax() { grid.classList.remove('mpr-max'); viewports.forEach((x) => x.root.classList.remove('max-hidden')); }
 
 function updateEmptyHints() {
   for (const v of visible()) {
     let hint = v.root.querySelector('.hint') as HTMLElement | null;
     if (v.mode === 'empty') {
-      if (!hint) { hint = h('div', { class: 'hint' }); v.root.appendChild(hint); }
-      hint.textContent = lib.studies.length ? 'Drag a series here, or click one in the list' : 'Open or drop DICOM files to begin';
+      const want = lib.studies.length ? 'drag' : 'open';
+      if (hint?.dataset.k !== want) {
+        hint?.remove();
+        if (want === 'drag') hint = h('div', { class: 'hint', 'data-k': want }, h('span', {}, 'Drag a series here, or click one in the study browser'));
+        else hint = h('div', { class: 'hint big', 'data-k': want },
+          h('div', { class: 'hint-card' },
+            h('b', {}, 'Open a scan to begin'),
+            h('span', {}, 'DICOM files, a folder (e.g. from a CD) or a ZIP. Or drop them anywhere on this window.'),
+            h('div', { class: 'hint-row' },
+              h('button', { class: 'btn primary', onclick: () => ($('in-files') as HTMLInputElement).click() }, 'Open files'),
+              h('button', { class: 'btn', onclick: () => ($('in-dir') as HTMLInputElement).click() }, 'Open folder'),
+              h('button', { class: 'btn', onclick: () => loadDemo() }, 'Demo scans'))));
+        v.root.appendChild(hint);
+      }
     } else hint?.remove();
   }
 }
 
 // ---------------- toolbar ----------------
-interface TB { id: string; label: string; icon: string; tip: string; tool?: Tool; run?: (b: HTMLElement) => void; }
-const TOOLS: (TB | '|')[] = [
-  { id: 'wl', label: 'Window', icon: 'wl', tip: 'Window / level (W)', tool: 'wl' },
-  { id: 'pan', label: 'Pan', icon: 'pan', tip: 'Pan (P)', tool: 'pan' },
-  { id: 'zoom', label: 'Zoom', icon: 'zoom', tip: 'Zoom (Z)', tool: 'zoom' },
-  { id: 'scroll', label: 'Scroll', icon: 'scroll', tip: 'Scroll slices (S)', tool: 'scroll' },
-  { id: 'magnify', label: 'Loupe', icon: 'magnify', tip: 'Magnifier (M)', tool: 'magnify' },
+interface TB { id: string; label: string; icon: string; tip: string; key?: string; tool?: Tool; run?: (b: HTMLElement) => void; caret?: boolean }
+const TOOLS: (TB | '|' | '>')[] = [
+  { id: 'wl', label: 'Window', icon: 'wl', tip: 'Window / level: drag left-right for width, up-down for level', key: 'W', tool: 'wl' },
+  { id: 'pan', label: 'Pan', icon: 'pan', tip: 'Pan', key: 'P', tool: 'pan' },
+  { id: 'zoom', label: 'Zoom', icon: 'zoom', tip: 'Zoom', key: 'Z', tool: 'zoom' },
+  { id: 'scroll', label: 'Scroll', icon: 'scroll', tip: 'Scroll through slices by dragging', key: 'S', tool: 'scroll' },
+  { id: 'magnify', label: 'Loupe', icon: 'magnify', tip: 'Magnifying glass', key: 'M', tool: 'magnify' },
   '|',
-  { id: 'length', label: 'Length', icon: 'length', tip: 'Length (L)', tool: 'length' },
-  { id: 'angle', label: 'Angle', icon: 'angle', tip: 'Angle (A)', tool: 'angle' },
-  { id: 'ellipse', label: 'Ellipse', icon: 'ellipse', tip: 'Ellipse ROI: area, mean, SD (E)', tool: 'ellipse' },
-  { id: 'rect', label: 'Rectangle', icon: 'rect', tip: 'Rectangle ROI (R)', tool: 'rect' },
-  { id: 'more', label: 'More', icon: 'probe', tip: 'Cobb angle, probe, arrow, text', run: (b) => moreMenu(b) },
-  { id: 'crosshair', label: 'Crosshair', icon: 'crosshair', tip: 'Crosshair: link a point across views; rotate MPR planes (X)', tool: 'crosshair' },
+  { id: 'length', label: 'Length', icon: 'length', tip: 'Measure length', key: 'L', tool: 'length' },
+  { id: 'angle', label: 'Angle', icon: 'angle', tip: 'Measure angle', key: 'A', tool: 'angle' },
+  { id: 'ellipse', label: 'Ellipse', icon: 'ellipse', tip: 'Oval region: area, mean, SD, HU', key: 'E', tool: 'ellipse' },
+  { id: 'rect', label: 'Rectangle', icon: 'rect', tip: 'Rectangle region', key: 'R', tool: 'rect' },
+  { id: 'more', label: 'More', icon: 'probe', tip: 'Cobb angle, point value, arrow, text', run: (b) => moreMenu(b), caret: true },
+  { id: 'crosshair', label: 'Crosshair', icon: 'crosshair', tip: 'Crosshair: link a point across views; rotate MPR planes', key: 'X', tool: 'crosshair' },
   '|',
-  { id: 'presets', label: 'Presets', icon: 'presets', tip: 'Window presets (1–9, 0)', run: (b) => presetsMenu(b) },
-  { id: 'invert', label: 'Invert', icon: 'invert', tip: 'Invert (I)', run: () => withVp((v) => { v.invert = !v.invert; v.draw(); }) },
-  { id: 'orient', label: 'Orient', icon: 'rotate', tip: 'Rotate and flip', run: (b) => orientMenu(b) },
-  { id: 'reset', label: 'Reset', icon: 'reset', tip: 'Reset view (F)', run: () => withVp((v) => v.resetView()) },
-  { id: 'cine', label: 'Cine', icon: 'play', tip: 'Play / stop cine (Space)', run: (b) => cineMenu(b) },
+  { id: 'presets', label: 'Presets', icon: 'presets', tip: 'Window presets', key: '1–9', run: (b) => presetsMenu(b), caret: true },
+  { id: 'invert', label: 'Invert', icon: 'invert', tip: 'Invert greyscale', key: 'I', run: () => withVp((v) => { v.invert = !v.invert; v.draw(); }) },
+  { id: 'orient', label: 'Orient', icon: 'rotate', tip: 'Rotate and flip', run: (b) => orientMenu(b), caret: true },
+  { id: 'reset', label: 'Reset', icon: 'reset', tip: 'Reset view', key: 'F', run: () => withVp((v) => v.resetView()) },
+  { id: 'cine', label: 'Cine', icon: 'play', tip: 'Play / stop cine', key: 'Space', run: () => toggleCine() },
   '|',
-  { id: 'layout', label: 'Layout', icon: 'layout', tip: 'Viewport layout', run: (b) => layoutMenu(b) },
-  { id: 'mpr', label: 'MPR', icon: 'mpr', tip: 'Multiplanar reformat: axial, coronal, sagittal + 3D', run: () => toggleMpr() },
+  { id: 'layout', label: 'Layout', icon: 'layout', tip: 'Viewport layout', run: (b) => layoutMenu(b), caret: true },
+  { id: 'sync', label: 'Link', icon: 'sync', tip: 'Link scrolling between viewports (also across studies)', key: 'K', run: () => toggleLink() },
+  { id: 'mpr', label: 'MPR', icon: 'mpr', tip: 'Multiplanar reformat: axial, coronal, sagittal and 3D', key: 'Shift+M', run: () => toggleMpr() },
   { id: 'vr', label: '3D', icon: 'vr', tip: '3D volume rendering in the active viewport', run: () => show3D() },
-  '|',
-  { id: 'tags', label: 'Tags', icon: 'tags', tip: 'DICOM tag browser (T)', run: () => { const i = activeImage(); if (i) tagDialog(i.inst); else { const s = activeVp()?.series; if (s) tagDialog(s.instances[0]); else showToast('Show an image first'); } } },
-  { id: 'anon', label: 'Anonymise', icon: 'anon', tip: 'Anonymise and export DICOM', run: () => anonDialog(lib, activeVp()?.series, activeVp(), (f) => loadBuffers(f.map((x) => ({ name: x.path, bytes: x.bytes })), 'Anonymised copy')) },
+  '>',
+  { id: 'tags', label: 'Tags', icon: 'tags', tip: 'DICOM tag browser', key: 'T', run: () => showTags() },
+  { id: 'anon', label: 'Anonymise', icon: 'anon', tip: 'Anonymise and export DICOM', run: () => anonymise() },
   { id: 'export', label: 'Export', icon: 'export', tip: 'Save images, video, DICOM or measurements', run: () => exportDialog(activeVp()) },
   '|',
-  { id: 'undo', label: 'Undo', icon: 'undo', tip: 'Undo measurement change (Ctrl+Z)', run: () => annotations.undo() },
-  { id: 'settings', label: 'Options', icon: 'settings', tip: 'Display and sync options', run: (b) => settingsMenu(b) },
-  { id: 'help', label: 'Help', icon: 'help', tip: 'Shortcuts', run: () => helpDialog() },
+  { id: 'undo', label: 'Undo', icon: 'undo', tip: 'Undo measurement change', key: 'Ctrl+Z', run: () => annotations.undo() },
+  { id: 'settings', label: 'Options', icon: 'settings', tip: 'Display, linking and library options', run: (b) => settingsMenu(b), caret: true },
+  { id: 'help', label: 'Help', icon: 'help', tip: 'Mouse and keyboard shortcuts', key: '?', run: () => helpDialog() },
 ];
 const toolsEl = $('tools');
 const tbButtons = new Map<string, HTMLButtonElement>();
 for (const t of TOOLS) {
   if (t === '|') { toolsEl.appendChild(h('div', { class: 'sep' })); continue; }
-  const b = h('button', { class: 'tb', id: 'tb-' + t.id, title: t.tip, 'aria-label': t.tip, html: icon(t.icon) + `<span>${t.label}</span>` }) as HTMLButtonElement;
+  if (t === '>') { toolsEl.appendChild(h('div', { class: 'spacer' })); continue; }
+  const b = h('button', { class: 'tb' + (t.caret ? ' caret' : ''), id: 'tb-' + t.id, 'data-tip': t.tip, 'data-key': t.key, 'aria-label': t.label + (t.key ? ` (${t.key})` : ''), html: icon(t.icon) + `<span>${t.label}</span>` }) as HTMLButtonElement;
   b.onclick = () => { if (t.tool) setTool(t.tool); else t.run?.(b); };
   if (t.tool) b.setAttribute('aria-pressed', 'false');
   tbButtons.set(t.id, b);
   toolsEl.appendChild(b);
 }
+$('btn-side').innerHTML = icon('sidebar');
+
 // MPR slab controls (shown while in MPR)
 const slabEl = h('div', { class: 'slab', hidden: true, role: 'group', 'aria-label': 'MPR slab' },
-  h('span', {}, 'Slab thickness'),
+  h('span', {}, 'Slab'),
   h('select', { id: 'slab-mm', 'aria-label': 'Slab thickness', onchange: (e: Event) => { if (app.mpr) { app.mpr.slab = +(e.target as HTMLSelectElement).value; app.mpr.version++; app.emit('mpr'); } } },
     ...[0, 2, 5, 10, 20, 40].map((v) => h('option', { value: String(v) }, v ? `${v} mm` : 'Thin'))),
   h('select', { id: 'slab-mode', 'aria-label': 'Slab mode', onchange: (e: Event) => { if (app.mpr) { app.mpr.mode = (e.target as HTMLSelectElement).value as any; app.mpr.version++; app.emit('mpr'); } } },
-    h('option', { value: 'mip' }, 'MIP'), h('option', { value: 'minip' }, 'MinIP'), h('option', { value: 'avg' }, 'Average')));
+    h('option', { value: 'mip' }, 'MIP'), h('option', { value: 'minip' }, 'MinIP'), h('option', { value: 'avg' }, 'Average')),
+  h('button', { class: 'btn', onclick: () => resetMprPlanes() }, 'Reset planes'));
 $('main').appendChild(slabEl);
-slabEl.append(h('button', { class: 'btn', onclick: () => exitMpr() }, 'Exit MPR'));
+slabEl.append(h('button', { class: 'btn primary', onclick: () => exitMpr() }, 'Exit MPR'));
 
 function setTool(t: Tool) {
   app.tool = t;
   for (const v of viewports) v.cancelDraft();
-  updateToolbar();
+  updateToolbar(); updateStatus();
 }
 function updateToolbar() {
-  for (const t of TOOLS) if (t !== '|' && t.tool) { const b = tbButtons.get(t.id)!; const on = app.tool === t.tool; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+  for (const t of TOOLS) if (typeof t === 'object' && t.tool) { const b = tbButtons.get(t.id)!; const on = app.tool === t.tool; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   tbButtons.get('mpr')!.classList.toggle('on', !!app.mpr);
+  tbButtons.get('sync')!.classList.toggle('on', app.syncScroll);
   const mt = MORE.find((t) => t.tool === app.tool);
   const mb = tbButtons.get('more')!;
   mb.classList.toggle('on', !!mt);
   mb.innerHTML = icon(mt?.icon ?? 'probe') + `<span>${mt ? mt.label.split(' ')[0] : 'More'}</span>`;
   const v = activeVp();
   const cine = tbButtons.get('cine')!;
+  cine.classList.toggle('on', !!v?.cineTimer);
   cine.innerHTML = icon(v?.cineTimer ? 'pause' : 'play') + '<span>Cine</span>';
   slabEl.hidden = !app.mpr;
+  const has = !!v && (v.mode === 'stack' || v.mode === 'mpr');
+  for (const id of ['presets', 'invert', 'orient', 'reset']) tbButtons.get(id)!.toggleAttribute('disabled', !has);
+  tbButtons.get('cine')!.toggleAttribute('disabled', !(v?.mode === 'stack' && v.count > 1));
+  const canVol = !!v?.series && v.series.kind === 'image' && !canBuildVolume(v.series);
+  tbButtons.get('vr')!.toggleAttribute('disabled', !canVol && !app.mpr);
+  tbButtons.get('mpr')!.toggleAttribute('disabled', !canVol && !app.mpr);
+  tbButtons.get('tags')!.toggleAttribute('disabled', !v?.series);
 }
 const withVp = (f: (v: Viewport) => void) => { const v = activeVp(); if (v && (v.mode === 'stack' || v.mode === 'mpr')) f(v); };
 const activeImage = (): Image | undefined => { const v = activeVp(); return v?.mode === 'stack' ? v.series?.images[v.index] : undefined; };
+function showTags() { const i = activeImage(); if (i) tagDialog(i.inst); else { const s = activeVp()?.series; if (s) tagDialog(s.instances[0]); else showToast('Show an image first'); } }
+function anonymise() { anonDialog(lib, activeVp()?.series, activeVp(), (f) => loadBuffers(f.map((x) => ({ name: x.path, bytes: x.bytes })), 'Anonymised copy')); }
+function toggleCine() {
+  const v = activeVp();
+  if (!v || v.mode !== 'stack' || v.count < 2) { showToast('Cine plays a series with more than one image'); return; }
+  v.playCine(); updateToolbar();
+}
+function toggleLink() {
+  app.syncScroll = !app.syncScroll;
+  if (app.syncScroll) { relink(); showToast('Scrolling linked. Series keep their current offset, so line them up first.'); }
+  else showToast('Scrolling unlinked');
+  updateToolbar(); updateStatus();
+}
 
 const MORE: { tool: Tool; label: string; icon: string; key?: string }[] = [
-  { tool: 'cobb', label: 'Cobb angle', icon: 'cobb', key: 'C' }, { tool: 'probe', label: 'Probe value', icon: 'probe', key: 'V' },
+  { tool: 'cobb', label: 'Cobb angle', icon: 'cobb', key: 'C' }, { tool: 'probe', label: 'Point value', icon: 'probe', key: 'V' },
   { tool: 'arrow', label: 'Arrow', icon: 'arrow' }, { tool: 'text', label: 'Text label', icon: 'text' },
 ];
 function moreMenu(b: HTMLElement) {
-  menu(b, (m) => { for (const t of MORE) m.append(menuItem(t.label, () => setTool(t.tool), { key: t.key, on: app.tool === t.tool })); });
+  menu(b, (m) => { for (const t of MORE) m.append(menuItem(t.label, () => setTool(t.tool), { key: t.key, on: app.tool === t.tool, icon: icon(t.icon) })); });
 }
-function orientMenu(b: HTMLElement) {
-  menu(b, (m) => m.append(
-    menuItem('Rotate right', () => withVp((v) => { v.rot = (v.rot + 90) % 360; v.draw(); }), { key: ']' }),
-    menuItem('Rotate left', () => withVp((v) => { v.rot = (v.rot + 270) % 360; v.draw(); }), { key: '[' }),
-    menuItem('Flip horizontal', () => withVp((v) => { v.flipH = !v.flipH; v.draw(); }), { key: 'H' }),
-    menuItem('Flip vertical', () => withVp((v) => { v.flipV = !v.flipV; v.draw(); }), { key: 'J' }),
-  ));
+const orientItems = () => [
+  menuItem('Rotate right', () => withVp((v) => { v.rot = (v.rot + 90) % 360; v.draw(); }), { key: ']', icon: icon('rotate') }),
+  menuItem('Rotate left', () => withVp((v) => { v.rot = (v.rot + 270) % 360; v.draw(); }), { key: '[' }),
+  menuItem('Flip horizontal', () => withVp((v) => { v.flipH = !v.flipH; v.draw(); }), { key: 'H', icon: icon('flipH') }),
+  menuItem('Flip vertical', () => withVp((v) => { v.flipV = !v.flipV; v.draw(); }), { key: 'J', icon: icon('flipV') }),
+];
+function orientMenu(b: HTMLElement) { menu(b, (m) => m.append(...orientItems())); }
+
+function presetItems(): HTMLElement[] {
+  const v = activeVp();
+  const ct = v?.series?.modality === 'CT' || v?.mode === 'mpr' && v.series?.modality === 'CT';
+  const out: HTMLElement[] = [
+    menuItem('Default (from file)', () => applyPreset('0'), { key: '0' }),
+    menuItem('Auto contrast', () => autoContrast(), { key: '9' }),
+    menuItem('Full range', () => applyWL((x) => { x.ww = Math.max(1, x.img!.max - x.img!.min); x.wc = (x.img!.max + x.img!.min) / 2; })),
+  ];
+  if (ct) {
+    out.push(menuHead('CT'));
+    for (const p of PRESETS) out.push(menuItem(`${p.name}`, () => applyPreset(p.key), { key: p.key, on: !!v && Math.abs(v.ww - p.ww) < 0.5 && Math.abs(v.wc - p.wc) < 0.5 }));
+  }
+  if (prefs.userPresets.length) {
+    out.push(menuHead('My presets'));
+    for (const p of prefs.userPresets) out.push(menuItem(`${p.name}  ${p.ww}/${p.wc}`, () => applyWL((x) => { x.ww = p.ww; x.wc = p.wc; })));
+  }
+  out.push(h('hr'), menuItem('Type a window…', () => customWL()));
+  return out;
 }
-function presetsMenu(b: HTMLElement) {
-  menu(b, (m) => {
-    m.append(menuItem('Default (from file)', () => applyPreset('0'), { key: '0' }), menuItem('Full range', () => applyPreset('9'), { key: '9' }), h('hr'));
-    for (const p of PRESETS) m.append(menuItem(`${p.name}  ${p.ww}/${p.wc}`, () => applyPreset(p.key), { key: p.key }));
-  });
-}
-function applyPreset(k: string) {
+function presetsMenu(b: HTMLElement) { menu(b, (m) => m.append(...presetItems())); }
+function applyWL(f: (v: Viewport) => void) {
   withVp((v) => {
     if (!v.img) return;
-    if (k === '0') { v.ww = v.img.ww; v.wc = v.img.wc; if (v.mode === 'mpr') { v.ww = app.mpr!.vol.ww; v.wc = app.mpr!.vol.wc; } }
-    else if (k === '9') { v.ww = Math.max(1, v.img.max - v.img.min); v.wc = (v.img.max + v.img.min) / 2; }
-    else { const p = PRESETS.find((x) => x.key === k); if (!p) return; v.ww = p.ww; v.wc = p.wc; }
+    f(v);
     if (app.syncWL || v.mode === 'mpr') for (const o of visible()) if (o !== v && o.img && !o.img.color && o.series?.modality === v.series?.modality) { o.ww = v.ww; o.wc = v.wc; o.draw(); }
     v.draw();
   });
 }
-function cineMenu(b: HTMLElement) {
-  const v = activeVp();
-  if (!v || v.mode !== 'stack') { showToast('Cine plays image stacks'); return; }
-  menu(b, (m) => {
-    m.append(menuItem(v.cineTimer ? 'Stop' : 'Play', () => { v.playCine(); updateToolbar(); }, { key: 'Space' }), h('hr'));
-    for (const f of [5, 10, 15, 24, 30, 60]) m.append(menuItem(`${f} frames / s`, () => { v.fps = f; if (v.cineTimer) v.playCine(true); v.draw(); }, { on: v.fps === f }));
+function applyPreset(k: string) {
+  applyWL((v) => {
+    if (k === '0') { v.ww = v.img!.ww; v.wc = v.img!.wc; if (v.mode === 'mpr') { v.ww = app.mpr!.vol.ww; v.wc = app.mpr!.vol.wc; } }
+    else { const p = PRESETS.find((x) => x.key === k); if (!p) return; v.ww = p.ww; v.wc = p.wc; }
   });
+}
+/** Window from the 1st–99th percentile of the visible image. */
+function autoContrast() {
+  applyWL((v) => {
+    const im = v.img!;
+    if (im.color) return;
+    const n = im.w * im.h, step = Math.max(1, Math.floor(n / 60000));
+    const vals: number[] = [];
+    for (let i = 0; i < n; i += step) vals.push(im.data[i] * im.slope + im.intercept);
+    vals.sort((a, b) => a - b);
+    // ignore the air/background mode when it dominates
+    const lo = vals[Math.floor(vals.length * 0.01)], hi = vals[Math.floor(vals.length * 0.995)];
+    const body = vals.filter((x) => x > lo + (hi - lo) * 0.02);
+    const a = body.length > vals.length * 0.1 ? body[Math.floor(body.length * 0.01)] : lo;
+    v.ww = Math.max(1, hi - a); v.wc = (hi + a) / 2;
+  });
+}
+function customWL() {
+  const v = activeVp();
+  if (!v?.img) return;
+  const d = dialog('Window and level', { narrow: true });
+  const w = h('input', { class: 'inp', type: 'number', value: String(Math.round(v.ww)), 'aria-label': 'Window width' }) as HTMLInputElement;
+  const l = h('input', { class: 'inp', type: 'number', value: String(Math.round(v.wc)), 'aria-label': 'Window level' }) as HTMLInputElement;
+  const name = h('input', { class: 'inp', placeholder: 'e.g. Pancreas', 'aria-label': 'Preset name' }) as HTMLInputElement;
+  d.body.append(h('div', { class: 'row' }, h('label', { class: 'field' }, h('span', {}, 'Width (W)'), w), h('label', { class: 'field' }, h('span', {}, 'Level / centre (L)'), l)),
+    h('label', { class: 'field' }, h('span', {}, 'Save as a preset (optional name)'), name));
+  const apply = () => { applyWL((x) => { x.ww = Math.max(1, +w.value || 1); x.wc = +l.value || 0; }); };
+  w.oninput = l.oninput = apply;
+  d.foot.append(h('button', { class: 'btn', onclick: d.close }, 'Close'), h('button', { class: 'btn primary', onclick: () => {
+    apply();
+    if (name.value.trim()) { prefs.userPresets = [...prefs.userPresets.filter((p) => p.name !== name.value.trim()), { name: name.value.trim(), ww: Math.max(1, +w.value), wc: +l.value }]; savePrefs(); showToast(`Saved preset “${name.value.trim()}”`, 'ok'); }
+    d.close();
+  } }, 'Apply'));
+  setTimeout(() => w.select());
 }
 function layoutMenu(b: HTMLElement) {
   menu(b, (m) => {
     const pick = h('div', { class: 'layout-pick' });
     for (const [r, c] of [[1, 1], [1, 2], [2, 1], [2, 2], [1, 3], [2, 3], [3, 2], [3, 3], [1, 4]]) {
-      const btn = h('button', { title: `${r} × ${c}`, 'aria-label': `${r} by ${c}`, style: { gridTemplateColumns: `repeat(${c},1fr)`, gridTemplateRows: `repeat(${r},1fr)` } });
+      const btn = h('button', { 'aria-label': `${r} by ${c}`, 'data-tip': `${r} × ${c}`, class: r === rows && c === cols && !app.mpr ? 'cur' : '', style: { gridTemplateColumns: `repeat(${c},1fr)`, gridTemplateRows: `repeat(${r},1fr)` } });
       for (let i = 0; i < r * c; i++) btn.appendChild(h('i'));
       btn.onclick = () => { closeMenu(); exitMprIfNeeded(); saved = null; setLayout(r, c); fillEmpty(); };
       pick.appendChild(btn);
     }
-    m.append(pick);
+    m.append(menuHead('Viewports'), pick, h('hr'),
+      menuItem('Show whole study', () => { const st = activeVp()?.series?.study; if (st) showStudy(st.series); }),
+      menuItem('Compare with another study', () => compareMenuFor(activeVp()?.series?.study), { icon: icon('compare'), disabled: !priorsOf(activeVp()?.series?.study).length }));
   });
 }
 function settingsMenu(b: HTMLElement) {
-  const t = (label: string, key: 'refLines' | 'syncScroll' | 'syncWL' | 'overlays' | 'smooth', kbd?: string) =>
-    menuItem(label, () => { (app as any)[key] = !app[key]; redrawAll(); }, { on: app[key], key: kbd });
+  const t = (label: string, key: 'refLines' | 'syncWL' | 'overlays' | 'smooth', kbd?: string) =>
+    menuItem(label, () => { (app as any)[key] = !app[key]; savePrefs(); redrawAll(); }, { on: app[key], key: kbd });
   menu(b, (m) => m.append(
-    t('Reference lines', 'refLines'), t('Link scrolling (same position)', 'syncScroll'), t('Link window / level', 'syncWL'),
-    t('Overlay text', 'overlays', 'O'), t('Smooth interpolation', 'smooth'), h('hr'),
+    menuHead('Display'),
+    t('Reference lines', 'refLines', 'G'), t('Overlay text', 'overlays', 'O'), t('Smooth interpolation', 'smooth'),
+    menuHead('Linking'),
+    menuItem('Link scrolling', () => toggleLink(), { on: app.syncScroll, key: 'K' }), t('Link window / level', 'syncWL'),
+    menuHead('Library'),
+    menuItem('Keep opened studies on this computer', () => { prefs.keepLibrary = !prefs.keepLibrary; savePrefs(); showToast(prefs.keepLibrary ? 'New studies will be kept in this browser on this computer' : 'New studies will not be kept'); }, { on: prefs.keepLibrary }),
+    menuItem('Study list…', () => worklist(), { icon: icon('list') }),
+    h('hr'),
+    menuItem('Full screen', () => fullscreen(), { icon: icon('full') }),
     menuItem('Delete measurements on this series', () => { const s = activeVp()?.series; if (s) annotations.clearSeries(s.uid); }),
     menuItem('Delete all measurements', () => annotations.clearSeries()),
-    h('hr'),
     menuItem('Load demo studies', () => loadDemo()),
   ));
+}
+function fullscreen() {
+  const d = document as any;
+  if (d.fullscreenElement) { d.exitFullscreen?.(); return; }
+  const p = document.documentElement.requestFullscreen?.();
+  if (!p) showToast('Full screen is not available here');
+  else p.catch(() => showToast('Full screen is not available here. Hide the study browser with B instead.'));
+}
+
+// ---------------- right-click & series menus ----------------
+function viewportMenu(v: Viewport, x: number, y: number, annId: string | null) {
+  activate(v);
+  menuAt(x, y, (m) => {
+    if (annId) {
+      const a = annotations.list.find((q) => q.id === annId);
+      if (a) m.append(menuHead(KIND_LABEL[a.kind]),
+        ...(a.kind === 'text' || a.kind === 'arrow' ? [menuItem('Edit label…', () => { v.ontext(v, x - v.root.getBoundingClientRect().left, y - v.root.getBoundingClientRect().top, (t) => { annotations.snapshot(); a.text = t || a.text; annotations.emit(); }); })] : []),
+        menuItem('Delete', () => { annotations.remove(annId); v.selected = null; }, { key: 'Del', icon: icon('trash'), danger: true }), h('hr'));
+    }
+    if (v.mode === 'stack' || v.mode === 'mpr') {
+      const chip = (label: string, f: () => void, on = false, tip?: string) => h('button', { class: 'chip' + (on ? ' on' : ''), 'data-tip': tip, onclick: () => { closeMenu(); f(); } }, label);
+      const ct = v.series?.modality === 'CT';
+      const chips = h('div', { class: 'chips' },
+        chip('Default', () => applyPreset('0'), false, 'Window from the file (0)'), chip('Auto', () => autoContrast(), false, 'Auto contrast (9)'),
+        ...(ct ? PRESETS.map((p) => chip(p.name, () => applyPreset(p.key), Math.abs(v.ww - p.ww) < 0.5 && Math.abs(v.wc - p.wc) < 0.5, `W ${p.ww} L ${p.wc} (${p.key})`)) : []),
+        ...prefs.userPresets.map((p) => chip(p.name, () => applyWL((x) => { x.ww = p.ww; x.wc = p.wc; }), false, `W ${p.ww} L ${p.wc}`)),
+        chip('Custom…', () => customWL()));
+      const ib = (name: string, tip: string, f: () => void, on = false) => h('button', { class: 'ib' + (on ? ' on' : ''), 'data-tip': tip, 'aria-label': tip, html: icon(name), onclick: () => { closeMenu(); f(); } });
+      const row = h('div', { class: 'ibs' },
+        ib('invert', 'Invert (I)', () => { v.invert = !v.invert; v.draw(); }, v.invert),
+        ib('rotate', 'Rotate right (])', () => { v.rot = (v.rot + 90) % 360; v.draw(); }),
+        ib('flipH', 'Flip horizontal (H)', () => { v.flipH = !v.flipH; v.draw(); }, v.flipH),
+        ib('flipV', 'Flip vertical (J)', () => { v.flipV = !v.flipV; v.draw(); }, v.flipV),
+        ib('reset', 'Reset view (F)', () => v.resetView()));
+      m.append(menuHead('Window'), chips, menuHead('View'), row, h('hr'));
+      m.append(
+        menuItem(saved || grid.classList.contains('mpr-max') ? 'Restore layout' : 'Maximise', () => toggleMax(v), { icon: icon('full'), key: 'Dbl-click' }),
+      );
+      if (v.mode === 'stack' && v.count > 1) m.append(menuItem(v.cineTimer ? 'Stop cine' : 'Play cine', () => toggleCine(), { key: 'Space', icon: icon(v.cineTimer ? 'pause' : 'play') }));
+      m.append(
+        menuItem('Copy image', () => copyImage(v), { icon: icon('copy') }),
+        menuItem('Save image as PNG', () => saveImage(v), { icon: icon('image') }),
+      );
+      if (v.mode === 'stack') {
+        m.append(menuItem('DICOM tags', () => showTags(), { key: 'T', icon: icon('tags') }));
+        if (v.series && !canBuildVolume(v.series)) m.append(menuItem('Open in MPR', () => toggleMpr(), { icon: icon('mpr') }), menuItem('Open in 3D', () => show3D(), { icon: icon('vr') }));
+      }
+      if (app.mpr) m.append(menuItem('Exit MPR', () => exitMpr()));
+    } else if (v.mode === 'empty') {
+      m.append(menuItem('Open files…', () => ($('in-files') as HTMLInputElement).click(), { icon: icon('file') }), menuItem('Open folder…', () => ($('in-dir') as HTMLInputElement).click(), { icon: icon('open') }));
+    } else if (v.mode === 'vr' && !app.mpr) {
+      m.append(menuItem('Back to images', () => { const s = v.series; if (s) v.setSeries(s); }));
+    }
+    if (v.series && !app.mpr) m.append(h('hr'), menuItem('Clear viewport', () => { v.clear(); updateEmptyHints(); }));
+  });
+}
+async function viewCanvas(v: Viewport): Promise<Blob | null> {
+  return new Promise((r) => v.canvas.toBlob((b) => r(b), 'image/png'));
+}
+async function copyImage(v: Viewport) {
+  try {
+    const blob = await viewCanvas(v);
+    if (!blob || !(window as any).ClipboardItem) throw new Error('no clipboard');
+    await navigator.clipboard.write([new (window as any).ClipboardItem({ 'image/png': blob })]);
+    showToast('Image copied. Paste it into slides or a document.', 'ok');
+  } catch { showToast('Copying images is blocked here. Use “Save image as PNG” instead.', 'err'); }
+}
+async function saveImage(v: Viewport) {
+  const blob = await viewCanvas(v);
+  if (blob) saveFile(`${(v.series?.desc || 'image').replace(/[^A-Za-z0-9_-]+/g, '_')}-${v.index + 1}.png`, blob, 'image/png');
+}
+function seriesLabel(s: Series) {
+  const n = s.kind === 'image' ? s.images.length : s.instances.length;
+  return `${s.modality} · ${s.number || '–'} · ${s.desc || 'Series'} (${n})`;
+}
+function seriesMenu(v: Viewport, anchor: HTMLElement) {
+  const st = v.series?.study;
+  if (!st) return;
+  const r = anchor.getBoundingClientRect();
+  menuAt(r.left, r.bottom + 4, (m) => {
+    if (app.mpr) { m.append(menuItem('Exit MPR', () => exitMpr())); return; }
+    m.append(menuHead(`${fmtPN(st.patientName) || 'Study'} · ${fmtDate(st.date)}`));
+    for (const s of st.series) m.append(menuItem(seriesLabel(s), () => { v.setSeries(s); activate(v); }, { on: s === v.series }));
+    for (const o of priorsOf(st)) {
+      m.append(menuHead(`${fmtDate(o.date) || 'Other study'} · ${o.desc || ''}`));
+      for (const s of o.series) m.append(menuItem(seriesLabel(s), () => { v.setSeries(s); activate(v); }));
+    }
+  });
 }
 
 // ---------------- MPR & 3D ----------------
@@ -231,14 +436,12 @@ const volCache = new Map<string, Promise<Volume>>();
 function getVolume(s: Series): Promise<Volume> {
   let p = volCache.get(s.uid);
   if (!p) {
-    const t = h('span');
     showProgress(0, 'Building volume…');
     p = buildVolume(s, (f) => showProgress(f, 'Building volume…'));
     p.then(() => hideProgress(), () => hideProgress());
     volCache.set(s.uid, p);
     while (volCache.size > 2) volCache.delete(volCache.keys().next().value!);
     p.catch(() => volCache.delete(s.uid));
-    void t;
   }
   return p;
 }
@@ -254,21 +457,25 @@ async function toggleMpr() {
   for (const w of vol.warnings) showToast(w);
   mprSaved = visible().map((x) => ({ rows, cols, series: x.mode === 'stack' ? x.series : undefined, index: x.index }));
   const center = v!.img?.geo ? v!.imgToPatient(v!.img.w / 2, v!.img.h / 2) : volumeCenter(vol);
-  // keep the slice the user was looking at
   const c = volumeCenter(vol);
   app.mpr = { vol, center: [c[0], c[1], center[2]], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1], slab: 0, mode: 'mip', version: 0 };
   ($('slab-mm') as HTMLSelectElement).value = '0';
   saved = null;
   setLayout(2, 2);
   viewports[0].setMpr(0); viewports[1].setMpr(1); viewports[2].setMpr(2);
-  const vr = new VRView(vol);
-  viewports[3].setExtra(vr, s);
+  viewports[3].setExtra(new VRView(vol), s);
   activate(viewports[0]);
   setTool('crosshair');
   updateToolbar();
 }
+function resetMprPlanes() {
+  const m = app.mpr; if (!m) return;
+  m.X = [1, 0, 0]; m.Y = [0, 1, 0]; m.Z = [0, 0, 1]; m.center = volumeCenter(m.vol); m.version++;
+  app.emit('mpr');
+}
 function exitMpr() {
   const sv = mprSaved; mprSaved = null;
+  clearMprMax();
   for (const v of viewports) if (v.mode === 'mpr' || v.mode === 'vr') v.clear();
   app.mpr = null;
   if (sv?.length) {
@@ -280,10 +487,11 @@ function exitMpr() {
 }
 function exitMprIfNeeded() { if (app.mpr) exitMpr(); }
 async function show3D() {
+  if (app.mpr) { showToast('3D is the bottom-right pane in MPR'); return; }
   const v = activeVp();
   const s = v?.series;
   if (!v || !s || s.kind !== 'image') { showToast('Show a CT or MR series first'); return; }
-  if (v.mode === 'vr') return;
+  if (v.mode === 'vr') { v.setSeries(s); return; }
   const why = canBuildVolume(s);
   if (why) { showToast(why, 'err'); return; }
   try {
@@ -296,42 +504,49 @@ app.listeners.add((w) => { if (w === 'mpr') for (const v of visible()) { if (v.m
 // ---------------- study browser ----------------
 const studiesEl = $('studies');
 const thumbs = new Map<string, HTMLCanvasElement>();
+const samePatient = (a: Study, b: Study) => a !== b && (a.patientId ? a.patientId === b.patientId : !!a.patientName && a.patientName === b.patientName);
+const priorsOf = (st?: Study) => (st ? lib.studies.filter((o) => samePatient(st, o)) : []);
+
 function renderStudies() {
   studiesEl.textContent = '';
   if (!lib.studies.length) {
     studiesEl.append(h('div', { class: 'empty-studies' },
       h('b', {}, 'No studies open'),
-      h('span', {}, 'Open DICOM files or a folder, drop them anywhere on this window, or try the demo studies.'),
-      h('button', { class: 'btn', onclick: () => loadDemo() }, 'Load demo studies')));
-    updateEmptyHints();
+      h('span', {}, 'Open DICOM files or a folder, drop them anywhere on this window, or try the demo scans.'),
+      h('button', { class: 'btn', onclick: () => loadDemo() }, 'Load demo scans')));
+    updateEmptyHints(); renderSaved();
     return;
   }
   for (const st of lib.studies) {
     const g = h('div', { class: 'series-grid' });
     for (const s of st.series) {
       const n = s.kind === 'image' ? s.images.length : s.instances.length;
-      const b = h('button', { class: 'se', draggable: 'true', title: `${s.modality} ${s.desc || ''} – ${n} image(s)`, 'data-uid': s.uid },
+      const b = h('button', { class: 'se', draggable: 'true', 'data-tip': `${seriesLabel(s)}. Click to show, or drag onto a viewport.`, 'aria-label': seriesLabel(s), 'data-uid': s.uid },
         thumbFor(s), h('span', { class: 'n' }, String(n)),
         h('span', { class: 'cap' }, h('b', {}, s.modality), ' ', s.desc || `Series ${s.number}`));
-      b.onclick = () => { exitMprIfNeeded(); const v = activeVp() ?? viewports[0]; v.setSeries(s); updateEmptyHints(); closeSide(); };
+      b.onclick = () => { exitMprIfNeeded(); const v = activeVp() ?? viewports[0]; v.setSeries(s); updateEmptyHints(); closeSideNarrow(); };
+      b.ondblclick = () => { exitMprIfNeeded(); saved = null; setLayout(1, 1); viewports[0].setSeries(s); activate(viewports[0]); };
       b.ondragstart = (e) => { e.dataTransfer!.setData('text/x-series', s.uid); e.dataTransfer!.effectAllowed = 'copy'; };
       g.appendChild(b);
     }
-    const x = h('button', { class: 'x', title: 'Close study', 'aria-label': 'Close study' }, '×');
-    x.onclick = () => closeStudy(st.uid, !!st.demo);
-    studiesEl.append(h('div', { class: 'study', 'data-uid': st.uid },
-      h('div', { class: 'study-h' }, h('b', {}, fmtPN(st.patientName) || 'Unnamed patient'), x,
-        h('span', { class: 'muted' }, [st.patientId, fmtDate(st.birthDate), st.sex].filter(Boolean).join(' · ') || '—'),
-        h('span', { class: 'muted' }, [fmtDate(st.date), st.desc].filter(Boolean).join(' · ') || 'Study')),
-      g));
+    const x = h('button', { class: 'x', 'data-tip': 'Close study', 'aria-label': 'Close study', html: icon('close') });
+    x.onclick = (e) => { e.stopPropagation(); closeStudy(st.uid, !!st.demo); };
+    const priors = priorsOf(st);
+    const head = h('div', { class: 'study-h', role: 'button', tabindex: '0', 'data-tip': 'Show this study' }, h('b', {}, fmtPN(st.patientName) || 'Unnamed patient'), x,
+      h('span', { class: 'muted' }, [st.patientId, fmtDate(st.birthDate), st.sex].filter(Boolean).join(' · ') || '—'),
+      h('span', { class: 'muted' }, [fmtDate(st.date), st.desc].filter(Boolean).join(' · ') || 'Study'));
+    head.onclick = () => { showStudy(st.series); closeSideNarrow(); };
+    head.onkeydown = (e) => { if (e.key === 'Enter') head.click(); };
+    const actions = priors.length ? h('div', { class: 'study-a' }, h('button', { class: 'btn sm', onclick: () => compareMenuFor(st) }, h('i', { html: icon('compare') }), `Compare (${priors.length} other)`)) : null;
+    studiesEl.append(h('div', { class: 'study', 'data-uid': st.uid }, head, g, actions));
   }
-  markShown(); updateEmptyHints();
+  markShown(); updateEmptyHints(); renderSaved(); updateStatus();
 }
 function thumbFor(s: Series): HTMLElement {
   const c = thumbs.get(s.uid);
   if (c) return c;
   if (s.kind !== 'image') return h('div', { class: 'ph' }, s.kind === 'sr' ? 'Report' : s.kind === 'pdf' ? 'PDF' : s.modality);
-  const cv = h('canvas', { width: 128, height: 128 }) as HTMLCanvasElement;
+  const cv = h('canvas', { width: 128, height: 128, class: 'loading' }) as HTMLCanvasElement;
   thumbs.set(s.uid, cv);
   const im = s.images[Math.floor(s.images.length / 2)];
   getFrame(im).then((f) => {
@@ -356,7 +571,8 @@ function thumbFor(s: Series): HTMLElement {
     g.fillStyle = '#000'; g.fillRect(0, 0, 128, 128);
     g.imageSmoothingQuality = 'high';
     g.drawImage(tmp, (128 - W * k) / 2, (128 - H * k) / 2, W * k, H * k);
-  }).catch(() => { const g = cv.getContext('2d')!; g.fillStyle = '#9aa4ae'; g.font = '12px Inter'; g.textAlign = 'center'; g.fillText('Unsupported', 64, 64); });
+    cv.classList.remove('loading');
+  }).catch(() => { cv.classList.remove('loading'); const g = cv.getContext('2d')!; g.fillStyle = '#9aa4ae'; g.font = '12px Inter'; g.textAlign = 'center'; g.fillText('Unsupported', 64, 64); });
   return cv;
 }
 function markShown() {
@@ -375,21 +591,168 @@ function closeStudy(uid: string, demo: boolean) {
   renderStudies(); renderMeasures();
 }
 
+// ---------------- comparison (priors) ----------------
+function compareMenuFor(st?: Study) {
+  if (!st) return;
+  const priors = priorsOf(st);
+  if (!priors.length) { showToast('Open another study for this patient to compare'); return; }
+  if (priors.length === 1) { compare(st, priors[0]); return; }
+  const d = dialog('Compare with', { narrow: true });
+  for (const p of priors) d.body.append(h('button', { class: 'btn', onclick: () => { d.close(); compare(st, p); } }, `${fmtDate(p.date) || 'Undated'} · ${p.desc || 'Study'}`));
+}
+/** Side by side: current series on the left, the closest match from the other study on the right, scrolling linked. */
+function compare(a: Study, b: Study) {
+  exitMprIfNeeded();
+  const v = activeVp();
+  const left = v?.series && v.series.study === a ? v.series : a.series.find((s) => s.kind === 'image');
+  if (!left) return;
+  const normal = (s: Series) => s.images[0]?.geo?.normal;
+  const score = (s: Series) => {
+    if (s.kind !== 'image') return -1;
+    let k = 0;
+    if (s.modality === left.modality) k += 4;
+    const n1 = normal(s), n0 = normal(left);
+    if (n1 && n0 && Math.abs(n1[0] * n0[0] + n1[1] * n0[1] + n1[2] * n0[2]) > 0.9) k += 3;
+    const words = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+    const wa = words(left.desc), wb = words(s.desc);
+    for (const w of wa) if (wb.has(w)) k += 1;
+    return k + Math.min(1, s.images.length / 50);
+  };
+  const right = [...b.series].sort((x, y) => score(y) - score(x))[0];
+  saved = null;
+  setLayout(1, 2);
+  const [older, newer] = (a.date || '') >= (b.date || '') ? [right, left] : [left, right];
+  viewports[0].setSeries(newer === left ? left : right);
+  viewports[1].setSeries(older === left ? left : right);
+  // line up by relative position, then link
+  const f = (v?.series === left && left.images.length > 1) ? v.index / (left.images.length - 1) : 0.5;
+  for (const x of viewports.slice(0, 2)) x.setIndex(Math.round(f * (x.series!.images.length - 1)));
+  activate(viewports[0]);
+  app.syncScroll = true; relink(); updateToolbar(); updateStatus();
+  showToast('Side by side, scrolling linked. Press K to unlink, adjust one side, then K again.');
+}
+
+// ---------------- saved library ----------------
+const savedEl = $('saved');
+let savedList: store.SavedStudy[] = [];
+async function renderSaved() {
+  savedList = (await store.listSaved()).sort((a, b) => b.savedAt - a.savedAt);
+  savedEl.textContent = '';
+  const notOpen = savedList.filter((s) => !lib.studies.some((o) => o.uid === s.uid));
+  if (!notOpen.length) return;
+  savedEl.append(h('div', { class: 'saved-h' }, h('span', {}, `Kept on this computer`), h('button', { class: 'link', onclick: () => worklist() }, 'See all')));
+  for (const s of notOpen.slice(0, 8)) {
+    const b = h('button', { class: 'saved-row', 'data-tip': 'Open this study' },
+      h('b', {}, fmtPN(s.patientName) || 'Unnamed patient'),
+      h('span', { class: 'muted' }, [fmtDate(s.date), s.modalities.join('/'), s.desc].filter(Boolean).join(' · ')));
+    b.onclick = () => openSaved(s.uid);
+    savedEl.append(b);
+  }
+  if (notOpen.length > 8) savedEl.append(h('button', { class: 'link', onclick: () => worklist() }, `${notOpen.length - 8} more…`));
+}
+async function openSaved(uid: string) {
+  const open = lib.studies.find((s) => s.uid === uid);
+  if (open) { showStudy(open.series); return; }
+  showProgress(0.3, 'Opening from library…');
+  const files = await store.loadStudyFiles(uid);
+  if (!files.length) { hideProgress(); showToast('That study could not be read from storage', 'err'); return; }
+  await loadBuffers(files, 'Opened', true);
+}
+async function persist(files: DicomFile[]) {
+  if (!prefs.keepLibrary || !files.length) return;
+  const by = new Map<string, DicomFile[]>();
+  for (const f of files) { const u = f.ds.str(0x0020000d) || 'unknown-study'; if (!by.has(u)) by.set(u, []); by.get(u)!.push(f); }
+  let ok = true;
+  for (const [uid, fs] of by) {
+    const st = lib.studies.find((s) => s.uid === uid);
+    if (!st || st.demo) continue;
+    try {
+      const have = await store.savedSops(uid);
+      const add = fs.map((f) => ({ sop: f.ds.str(0x00080018) || f.name, bytes: f.raw })).filter((x) => !have.has(x.sop));
+      if (!add.length) continue;
+      await store.saveFiles({ uid, patientName: st.patientName, patientId: st.patientId, birthDate: st.birthDate, sex: st.sex, date: st.date, desc: st.desc, accession: st.accession, modalities: [...new Set(st.series.map((s) => s.modality))], series: st.series.length }, add);
+    } catch { ok = false; }
+  }
+  if (!ok) showToast('Some files could not be kept: this computer’s browser storage may be full', 'err');
+  renderSaved();
+}
+
+function worklist() {
+  const d = dialog('Study list');
+  const q = h('input', { class: 'inp', type: 'search', placeholder: 'Search name, ID, date, description, modality…', 'aria-label': 'Search studies' }) as HTMLInputElement;
+  const info = h('span', { class: 'muted small' });
+  const body = h('tbody');
+  let sortKey: string = 'date', asc = false;
+  const cols: [string, string][] = [['patientName', 'Patient'], ['patientId', 'ID'], ['birthDate', 'Born'], ['date', 'Study date'], ['modalities', 'Mod.'], ['desc', 'Description'], ['files', 'Images'], ['where', 'Status']];
+  const headRow = h('tr', {}, ...cols.map(([k, l]) => { const th = h('th', { class: 'sortable', 'aria-sort': 'none' }, l); th.onclick = () => { asc = sortKey === k ? !asc : true; sortKey = k; draw(); }; return th; }), h('th', {}, ''));
+  type Row = { uid: string; patientName: string; patientId: string; birthDate: string; date: string; modalities: string; desc: string; files: number; open: boolean; kept: boolean; bytes: number };
+  const rowsAll = (): Row[] => {
+    const m = new Map<string, Row>();
+    for (const s of savedList) m.set(s.uid, { uid: s.uid, patientName: s.patientName, patientId: s.patientId, birthDate: s.birthDate, date: s.date, modalities: s.modalities.join('/'), desc: s.desc, files: s.files, open: false, kept: true, bytes: s.bytes });
+    for (const s of lib.studies) {
+      const r = m.get(s.uid);
+      const files = s.series.reduce((n, x) => n + x.instances.length, 0);
+      m.set(s.uid, { uid: s.uid, patientName: s.patientName, patientId: s.patientId, birthDate: s.birthDate, date: s.date, modalities: [...new Set(s.series.map((x) => x.modality))].join('/'), desc: s.desc, files: Math.max(files, r?.files ?? 0), open: true, kept: !!r, bytes: r?.bytes ?? 0 });
+    }
+    return [...m.values()];
+  };
+  const draw = () => {
+    const t = q.value.trim().toLowerCase();
+    const all = rowsAll();
+    let list = all.filter((r) => !t || [fmtPN(r.patientName), r.patientId, fmtDate(r.date), r.date, r.desc, r.modalities].join(' ').toLowerCase().includes(t));
+    list = list.sort((a, b) => { const x = (a as any)[sortKey === 'where' ? 'open' : sortKey], y = (b as any)[sortKey === 'where' ? 'open' : sortKey]; return (x > y ? 1 : x < y ? -1 : 0) * (asc ? 1 : -1); });
+    headRow.querySelectorAll('th').forEach((th, i) => th.setAttribute('aria-sort', cols[i]?.[0] === sortKey ? (asc ? 'ascending' : 'descending') : 'none'));
+    body.textContent = '';
+    for (const r of list) {
+      const open = h('button', { class: 'btn sm primary', onclick: () => { d.close(); openSaved(r.uid); } }, 'Open');
+      const del = h('button', { class: 'btn sm', 'data-tip': r.kept ? 'Delete from this computer' : 'Close study', 'aria-label': 'Remove', html: icon('trash') });
+      del.onclick = async () => {
+        if (r.kept) { if (!confirm2(`Delete ${fmtPN(r.patientName) || 'this study'} (${fmtDate(r.date)}) from this computer? Open copies stay open until closed.`)) return; await store.deleteSaved(r.uid); savedList = savedList.filter((s) => s.uid !== r.uid); }
+        else { const st = lib.studies.find((s) => s.uid === r.uid); if (st) closeStudy(st.uid, !!st.demo); }
+        draw(); renderSaved();
+      };
+      const tr = h('tr', { class: r.open ? 'is-open' : '' },
+        h('td', {}, h('b', {}, fmtPN(r.patientName) || 'Unnamed')), h('td', {}, r.patientId), h('td', {}, fmtDate(r.birthDate)), h('td', {}, fmtDate(r.date)),
+        h('td', {}, r.modalities), h('td', {}, r.desc), h('td', { class: 'num' }, String(r.files)),
+        h('td', {}, h('span', { class: 'pill' + (r.open ? ' on' : '') }, r.open ? 'Open' : 'Kept'), r.kept && r.open ? h('span', { class: 'pill' }, 'Kept') : null),
+        h('td', { class: 'acts' }, open, del));
+      tr.ondblclick = () => { d.close(); openSaved(r.uid); };
+      body.append(tr);
+    }
+    if (!list.length) body.append(h('tr', {}, h('td', { colspan: '9', class: 'muted' }, all.length ? 'No studies match.' : 'No studies yet. Open some DICOM files and they will be listed here.')));
+    const bytes = all.reduce((n, r) => n + (r.kept ? r.bytes : 0), 0);
+    info.textContent = `${all.length} stud${all.length === 1 ? 'y' : 'ies'} · ${all.filter((r) => r.kept).length} kept on this computer (${fmtBytes(bytes)})`;
+  };
+  q.oninput = draw;
+  d.body.append(h('div', { class: 'wl-top' }, q, info), h('div', { class: 'tag-wrap' }, h('table', { class: 'tags wl' }, h('thead', {}, headRow), body)),
+    h('p', { class: 'muted small' }, prefs.keepLibrary ? 'Studies you open are kept in this browser’s storage on this computer, so they are here next time. Nothing is uploaded. Turn this off in Options.' : 'Keeping studies is off (Options → Keep opened studies).'));
+  d.foot.append(h('label', { class: 'btn', for: 'in-files' }, 'Open files…'), h('button', { class: 'btn primary', onclick: d.close }, 'Done'));
+  draw();
+  store.listSaved().then((l) => { savedList = l; draw(); });
+  setTimeout(() => q.focus());
+}
+function confirm2(msg: string) { try { return window.confirm(msg); } catch { return true; } }
+
 // ---------------- measurements panel ----------------
 const measuresEl = $('measures');
+function measureRows() {
+  const s = activeVp()?.series;
+  return annotations.list.filter((a) => !s || a.series === s.uid);
+}
 function renderMeasures() {
   measuresEl.textContent = '';
   const v = activeVp();
-  const s = v?.series;
-  const list = annotations.list.filter((a) => !s || a.series === s.uid);
+  const list = measureRows();
+  $('m-count').textContent = list.length ? `${list.length} on this series` : '';
+  ($('m-copy') as HTMLButtonElement).disabled = ($('m-csv') as HTMLButtonElement).disabled = !list.length;
   if (!list.length) {
     measuresEl.append(h('p', { class: 'muted small' }, 'No measurements on this series yet. Pick Length, Angle, Ellipse or another tool and drag on the image.'));
     return;
   }
-  for (const a of list) {
-    const del = h('button', { 'aria-label': 'Delete measurement', title: 'Delete' }, '×');
+  list.forEach((a, n) => {
+    const del = h('button', { 'aria-label': 'Delete measurement', 'data-tip': 'Delete', html: icon('close') });
     del.onclick = (e) => { e.stopPropagation(); annotations.remove(a.id); };
-    const row = h('div', { class: 'mrow' + (v?.selected === a.id ? ' sel' : ''), role: 'button', tabindex: '0' }, h('b', {}, KIND_LABEL[a.kind]), del,
+    const row = h('div', { class: 'mrow' + (v?.selected === a.id ? ' sel' : ''), role: 'button', tabindex: '0' }, h('b', {}, h('i', { html: icon(a.kind) }), `${n + 1}. ${KIND_LABEL[a.kind]}`), del,
       h('span', { class: 'v' }, a.kind === 'text' || a.kind === 'arrow' ? a.text ?? '' : (a.stats ?? []).join('\n') || 'Scroll to its slice to compute'));
     row.onclick = () => {
       if (!v) return;
@@ -398,9 +761,18 @@ function renderMeasures() {
       if (a.imgKey && v.mode === 'stack') { const i = v.series!.images.findIndex((x) => x.id === a.imgKey); if (i >= 0) v.setIndex(i); }
       v.draw(); renderMeasures();
     };
+    row.onkeydown = (e) => { if (e.key === 'Enter') row.click(); };
     measuresEl.append(row);
-  }
+  });
 }
+const measureText = () => measureRows().map((a, i) => `${i + 1}. ${KIND_LABEL[a.kind]}: ${a.kind === 'text' || a.kind === 'arrow' ? a.text ?? '' : (a.stats ?? []).join('; ')}`).join('\n');
+$('m-copy').onclick = async () => { try { await navigator.clipboard.writeText(measureText()); showToast('Measurements copied', 'ok'); } catch { showToast('Copying is blocked here. Use Save CSV.', 'err'); } };
+$('m-csv').onclick = () => {
+  const s = activeVp()?.series;
+  const rowsOut = [['#', 'series', 'type', 'readout', 'text']];
+  measureRows().forEach((a, i) => rowsOut.push([String(i + 1), s ? `${s.number} ${s.desc}` : a.series, KIND_LABEL[a.kind], (a.stats ?? []).join(' | '), a.text ?? '']));
+  saveFile('measurements.csv', rowsOut.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
+};
 annotations.on(() => { redrawAll(); setTimeout(renderMeasures, 30); });
 
 // ---------------- notes ----------------
@@ -414,21 +786,40 @@ function loadNotes() {
 notes.oninput = () => { const st = activeVp()?.series?.study; if (st) try { localStorage.setItem('lb.notes.' + st.uid, notes.value); } catch { /* storage unavailable */ } };
 $('notes-save').onclick = () => saveFile('notes.txt', notes.value, 'text/plain');
 
-// ---------------- tabs & side drawer ----------------
+// ---------------- tabs & side panel ----------------
 document.querySelectorAll<HTMLElement>('.tab').forEach((t) => t.onclick = () => {
-  document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('on', x === t));
+  document.querySelectorAll('.tab').forEach((x) => { x.classList.toggle('on', x === t); x.setAttribute('aria-selected', String(x === t)); });
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === 'pane-' + t.dataset.tab));
   if (t.dataset.tab === 'measures') renderMeasures();
 });
-const side = $('side');
-$('btn-side').innerHTML = icon('menu');
-$('btn-side').onclick = () => side.classList.toggle('open');
-const closeSide = () => side.classList.remove('open');
+const appEl = $('app');
+const narrow = () => matchMedia('(max-width: 860px)').matches;
+function toggleSide() {
+  if (narrow()) { $('side').classList.toggle('open'); return; }
+  prefs.side = appEl.classList.contains('side-hidden');
+  appEl.classList.toggle('side-hidden', !prefs.side);
+  savePrefs();
+  requestAnimationFrame(() => visible().forEach((v) => v.resize()));
+}
+appEl.classList.toggle('side-hidden', !prefs.side);
+$('btn-side').onclick = toggleSide;
+const closeSideNarrow = () => $('side').classList.remove('open');
+$('btn-worklist').innerHTML = icon('list') + '<span>Study list</span>';
+$('btn-worklist').onclick = () => worklist();
+
+// ---------------- status bar ----------------
+const TOOL_NAME: Record<string, string> = { wl: 'Window/level', pan: 'Pan', zoom: 'Zoom', scroll: 'Scroll', magnify: 'Loupe', length: 'Length', angle: 'Angle', cobb: 'Cobb angle', ellipse: 'Ellipse', rect: 'Rectangle', probe: 'Point value', arrow: 'Arrow', text: 'Text', crosshair: 'Crosshair' };
+function updateStatus() {
+  $('st-mouse').innerHTML = `<i>${icon('mouse')}</i><b>Left</b> ${TOOL_NAME[app.tool] ?? app.tool}<b>Right</b> Zoom · click for menu<b>Middle</b> Pan<b>Wheel</b> Slices`;
+  const st = activeVp()?.series?.study;
+  $('st-pt').textContent = st ? [fmtPN(st.patientName) || 'Unnamed', st.patientId && `ID ${st.patientId}`, st.birthDate && `Born ${fmtDate(st.birthDate)}`, st.sex, st.date && `Study ${fmtDate(st.date)}`, st.desc].filter(Boolean).join('  ·  ') : '';
+  $('st-right').textContent = [app.syncScroll ? 'Scroll linked' : '', `${lib.studies.length} open`, 'Local only · not for diagnosis'].filter(Boolean).join('  ·  ');
+}
 
 // ---------------- text annotation input ----------------
 function textPrompt(v: Viewport, x: number, y: number, done: (t: string) => void) {
   const inp = h('input', { class: 'inp', placeholder: 'Label', 'aria-label': 'Label text', style: { width: '200px' } }) as HTMLInputElement;
-  const pop = h('div', { class: 'text-pop', style: { left: `${Math.min(x, v.root.clientWidth - 280)}px`, top: `${Math.min(y, v.root.clientHeight - 60)}px` } }, inp,
+  const pop = h('div', { class: 'text-pop', style: { left: `${Math.max(8, Math.min(x, v.root.clientWidth - 280))}px`, top: `${Math.max(8, Math.min(y, v.root.clientHeight - 60))}px` } }, inp,
     h('button', { class: 'btn primary', onclick: () => finish(inp.value) }, 'Add'));
   const finish = (t: string) => { pop.remove(); done(t.trim()); };
   inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') finish(inp.value); if (e.key === 'Escape') finish(''); };
@@ -459,22 +850,24 @@ async function loadFileList(files: File[]) {
   let i = 0;
   for (const f of files) {
     if (f.size < 132 && !/\.dcm$/i.test(f.name)) continue;
+    if (/^\.|\/\./.test((f as any).webkitRelativePath || f.name) || /\.(txt|xml|html?|exe|ini|inf|pdf|jpg|png)$/i.test(f.name) && !/\.dcm$/i.test(f.name)) continue;
     bufs.push({ name: (f as any).webkitRelativePath || f.name, bytes: new Uint8Array(await f.arrayBuffer()), file: f });
     if (++i % 25 === 0) showProgress((i / files.length) * 0.5, `Reading ${i} of ${files.length} files`);
   }
   await loadBuffers(bufs);
 }
-async function loadBuffers(raw: Buf[], label?: string) {
+async function loadBuffers(raw: Buf[], label?: string, fromStore = false) {
   showProgress(0.5, 'Reading files…');
   let bufs: Buf[];
   try { bufs = await expand(raw); } catch (e: any) { hideProgress(); showToast(`Could not open archive: ${e?.message ?? e}`, 'err'); return; }
   let added = 0, skipped = 0, dup = 0;
   const before = new Set(lib.studies.map((s) => s.uid));
+  const fresh: DicomFile[] = [];
   for (let i = 0; i < bufs.length; i++) {
     const f = tryParse(bufs[i].bytes, bufs[i].name);
     if (!f) { skipped++; continue; }
     const r = lib.addFile(f, bufs[i].file ?? null);
-    if (r === 'added') added++; else if (r === 'duplicate') dup++; else skipped++;
+    if (r === 'added') { added++; fresh.push(f); } else if (r === 'duplicate') dup++; else skipped++;
     if (i % 40 === 0) { showProgress(0.5 + (i / bufs.length) * 0.5, `Indexing ${i + 1} of ${bufs.length}`); await new Promise((r) => setTimeout(r)); }
   }
   hideProgress();
@@ -483,31 +876,37 @@ async function loadBuffers(raw: Buf[], label?: string) {
   if (dup) parts.push(`${dup} already open`);
   if (skipped) parts.push(`${skipped} not DICOM`);
   showToast(parts.join(' · '), added ? 'ok' : 'err');
-  const fresh = lib.studies.filter((s) => !before.has(s.uid));
-  if (fresh.length) showStudy(fresh[0].series);
+  const freshStudies = lib.studies.filter((s) => !before.has(s.uid));
+  if (freshStudies.length) showStudy(freshStudies[0].series);
+  if (!fromStore) persist(fresh);
 }
+/** Hanging protocol: main series first (scouts/localisers and documents last), layout sized to the study. */
 function showStudy(series: Series[]) {
   exitMprIfNeeded();
   const img = series.filter((s) => s.kind === 'image');
-  const list = img.length ? img : series;
+  const big = Math.max(0, ...img.map((s) => s.images.length));
+  const isScout = (s: Series) => /scout|locali[sz]er|topogram|survey|surview/i.test(s.desc) || (big >= 20 && s.images.length <= 3 && s.modality !== 'CR' && s.modality !== 'DX');
+  const ordered = [...img.filter((s) => !isScout(s)), ...img.filter(isScout)];
+  const list = ordered.length ? ordered : series;
   const n = Math.min(list.length, 4);
-  const [r, c] = n <= 1 ? [1, 1] : n === 2 ? [1, 2] : [2, 2];
+  const [r, c] = n <= 1 ? [1, 1] : n === 2 ? [1, 2] : n === 3 ? [1, 3] : [2, 2];
   saved = null;
   setLayout(r, c);
   list.slice(0, r * c).forEach((s, i) => viewports[i].setSeries(s));
   for (let i = list.length; i < r * c; i++) viewports[i].clear();
   activate(viewports[0]);
-  updateEmptyHints(); markShown(); loadNotes();
+  updateEmptyHints(); markShown(); loadNotes(); updateStatus();
 }
 function fillEmpty() {
   const used = new Set(visible().map((v) => v.series?.uid));
-  const pool = lib.allSeries.filter((s) => s.kind === 'image' && !used.has(s.uid));
+  const st = activeVp()?.series?.study;
+  const pool = [...(st?.series ?? []), ...lib.allSeries].filter((s, i, a) => s.kind === 'image' && !used.has(s.uid) && a.indexOf(s) === i);
   for (const v of visible()) if (v.mode === 'empty' && pool.length) v.setSeries(pool.shift()!);
   updateEmptyHints();
 }
 
 async function loadDemo() {
-  if (lib.studies.some((s) => s.demo)) { showToast('Demo studies are already open'); return; }
+  if (lib.studies.some((s) => s.demo)) { showToast('Demo scans are already open'); return; }
   try { localStorage.removeItem('lb.noDemo'); } catch { /* ignore */ }
   const { makeDemo } = await import('./demo');
   const files: DicomFile[] = await makeDemo((f, l) => showProgress(f, l));
@@ -521,8 +920,8 @@ async function loadDemo() {
   if (head) showStudy(head.series);
 }
 
-$('in-files').onchange = (e) => { const i = e.target as HTMLInputElement; loadFileList(Array.from(i.files ?? [])); i.value = ''; closeSide(); };
-$('in-dir').onchange = (e) => { const i = e.target as HTMLInputElement; loadFileList(Array.from(i.files ?? [])); i.value = ''; closeSide(); };
+$('in-files').onchange = (e) => { const i = e.target as HTMLInputElement; loadFileList(Array.from(i.files ?? [])); i.value = ''; closeSideNarrow(); };
+$('in-dir').onchange = (e) => { const i = e.target as HTMLInputElement; loadFileList(Array.from(i.files ?? [])); i.value = ''; closeSideNarrow(); };
 
 // drag & drop of files and folders
 const dropEl = $('drop');
@@ -557,6 +956,15 @@ window.addEventListener('drop', async (e) => {
 
 // ---------------- keyboard ----------------
 const KEYTOOLS: Record<string, Tool> = { w: 'wl', p: 'pan', z: 'zoom', s: 'scroll', m: 'magnify', l: 'length', a: 'angle', c: 'cobb', e: 'ellipse', r: 'rect', v: 'probe', x: 'crosshair' };
+function stepSeries(d: number) {
+  const v = activeVp();
+  if (!v?.series || app.mpr) return;
+  const list = v.series.study.series;
+  const i = list.indexOf(v.series);
+  const next = list[(i + d + list.length) % list.length];
+  if (next && next !== v.series) v.setSeries(next);
+}
+function zoomBy(f: number) { withVp((v) => { v.zoom = Math.max(0.1, Math.min(40, v.zoom * f)); v.draw(); }); }
 document.addEventListener('keydown', (e) => {
   if (isTyping(e) || document.querySelector('.scrim')) return;
   const v = activeVp();
@@ -564,33 +972,49 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? annotations.redo() : annotations.undo(); return; }
   if (mod && k.toLowerCase() === 'y') { e.preventDefault(); annotations.redo(); return; }
+  if (mod && k.toLowerCase() === 'o') { e.preventDefault(); ($('in-files') as HTMLInputElement).click(); return; }
   if (mod || e.altKey) return;
   const lk = k.toLowerCase();
+  if (e.shiftKey && lk === 'm') { toggleMpr(); return; }
   if (KEYTOOLS[lk] && !e.shiftKey) { setTool(KEYTOOLS[lk]); return; }
   switch (k) {
-    case 'ArrowUp': case 'ArrowLeft': v?.scrollBy(-1); e.preventDefault(); break;
-    case 'ArrowDown': case 'ArrowRight': v?.scrollBy(1); e.preventDefault(); break;
+    case 'ArrowUp': v?.scrollBy(-1); e.preventDefault(); break;
+    case 'ArrowDown': v?.scrollBy(1); e.preventDefault(); break;
+    case 'ArrowLeft': stepSeries(-1); e.preventDefault(); break;
+    case 'ArrowRight': stepSeries(1); e.preventDefault(); break;
     case 'PageUp': v?.scrollBy(-10); e.preventDefault(); break;
     case 'PageDown': v?.scrollBy(10); e.preventDefault(); break;
     case 'Home': v?.setIndex(0); break;
     case 'End': if (v) v.setIndex(v.count - 1); break;
-    case ' ': if (v?.mode === 'stack') { v.playCine(); updateToolbar(); } e.preventDefault(); break;
+    case ' ': if (v?.mode === 'stack') toggleCine(); e.preventDefault(); break;
     case 'i': case 'I': withVp((x) => { x.invert = !x.invert; x.draw(); }); break;
     case ']': withVp((x) => { x.rot = (x.rot + 90) % 360; x.draw(); }); break;
     case '[': withVp((x) => { x.rot = (x.rot + 270) % 360; x.draw(); }); break;
     case 'h': case 'H': withVp((x) => { x.flipH = !x.flipH; x.draw(); }); break;
     case 'j': case 'J': withVp((x) => { x.flipV = !x.flipV; x.draw(); }); break;
     case 'f': case 'F': withVp((x) => x.resetView()); break;
-    case 'o': case 'O': app.overlays = !app.overlays; redrawAll(); break;
-    case 't': case 'T': tbButtons.get('tags')!.click(); break;
+    case 'o': case 'O': app.overlays = !app.overlays; savePrefs(); redrawAll(); break;
+    case 'g': case 'G': app.refLines = !app.refLines; savePrefs(); redrawAll(); showToast(app.refLines ? 'Reference lines on' : 'Reference lines off'); break;
+    case 'k': case 'K': toggleLink(); break;
+    case 'b': case 'B': toggleSide(); break;
+    case 'n': case 'N': worklist(); break;
+    case '+': case '=': zoomBy(1.2); break;
+    case '-': case '_': zoomBy(1 / 1.2); break;
+    case 't': case 'T': showTags(); break;
     case '?': helpDialog(); break;
-    case 'Tab': { e.preventDefault(); const vis = visible(); const i = vis.indexOf(v!); activate(vis[(i + (e.shiftKey ? vis.length - 1 : 1)) % vis.length]); break; }
+    case 'Enter': if (v) toggleMax(v); break;
+    case 'Tab': { e.preventDefault(); const vis = visible().filter((x) => !x.root.classList.contains('max-hidden')); const i = vis.indexOf(v!); activate(vis[(i + (e.shiftKey ? vis.length - 1 : 1)) % vis.length]); break; }
     case 'Delete': case 'Backspace': if (v?.selected) { annotations.remove(v.selected); v.selected = null; } break;
     case 'Escape': for (const x of viewports) { x.cancelDraft(); x.selected = null; x.draw(); } closeMenu(); break;
     default:
-      if (/^[0-9]$/.test(k)) applyPreset(k);
+      if (k === '9') autoContrast();
+      else if (/^[0-8]$/.test(k)) applyPreset(k);
   }
 });
+
+// keep scrollbars' "loaded" shading current while the series pre-fetches
+let cacheRaf = 0;
+cacheEvents.notify = () => { if (!cacheRaf) cacheRaf = requestAnimationFrame(() => { cacheRaf = 0; for (const v of visible()) v.chrome(); }); };
 
 // ---------------- desktop app ----------------
 (async () => {
@@ -603,7 +1027,7 @@ document.addEventListener('keydown', (e) => {
   }
   const inst = await desktopInstall();
   if (inst && (inst.state === 'available' || (inst.state === 'installed' && inst.open))) {
-    const b = h('button', { class: 'tb', title: inst.state === 'available' ? 'Install Lightbox as a desktop app' : 'Open the Lightbox desktop app', html: icon('install') + `<span>${inst.state === 'available' ? 'Install' : 'Open app'}</span>` });
+    const b = h('button', { class: 'tb', 'data-tip': inst.state === 'available' ? 'Install Lightbox as a desktop app' : 'Open the Lightbox desktop app', html: icon('install') + `<span>${inst.state === 'available' ? 'Install' : 'Open app'}</span>` });
     b.onclick = () => (inst.state === 'available' ? inst.request : inst.open)?.();
     toolsEl.append(h('div', { class: 'sep' }), b);
   }
@@ -626,6 +1050,7 @@ function drawIcon() {
 setLayout(1, 1);
 renderStudies();
 updateToolbar();
+updateStatus();
 loadNotes();
 let noDemo = false;
 try { noDemo = localStorage.getItem('lb.noDemo') === '1'; } catch { /* ignore */ }

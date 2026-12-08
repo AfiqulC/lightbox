@@ -1,8 +1,8 @@
 // A single viewing pane: stack or MPR plane, with window/level, transforms,
 // overlays, reference lines and measurement tools.
-import { Image, Series, getFrame } from './model';
+import { Image, Series, getFrame, isDecoded, cacheEvents } from './model';
 import { V3, add, cross, dot, len, madd, mul, norm, orientLabel, rotate, sub } from './math';
-import { app, Tool } from './state';
+import { app, Tool, PRESETS } from './state';
 import { resample, volumeCenter, toVoxel } from './volume';
 import { Ann, AnnKind, POINTS_NEEDED, annotations, newId } from './annotations';
 import { T } from './dicom/dict';
@@ -64,6 +64,22 @@ export class Viewport {
   onmaximize: (vp: Viewport) => void = () => {};
   onchange: (vp: Viewport) => void = () => {};
   ontext: (vp: Viewport, x: number, y: number, done: (t: string) => void) => void = () => {};
+  oncontext: (vp: Viewport, clientX: number, clientY: number, annId: string | null) => void = () => {};
+  onseriesmenu: (vp: Viewport, anchor: HTMLElement) => void = () => {};
+  oncine: (vp: Viewport) => void = () => {};
+  // viewport chrome
+  head = el('div', 'vp-head');
+  seriesBtn = el('button', 'vh-series') as HTMLButtonElement;
+  maxBtn = el('button', 'vh-btn') as HTMLButtonElement;
+  sbar = el('div', 'sbar');
+  sbTicks = el('canvas', 'sb-ticks') as HTMLCanvasElement;
+  sbThumb = el('div', 'sb-thumb');
+  spin = el('div', 'vp-spin');
+  cineBar = el('div', 'cine-bar');
+  private tickKey = '';
+  cineShown = false;
+  private preloadFor = '';
+  private preloadToken = 0;
 
   constructor() {
     this.root.className = 'vp';
@@ -75,9 +91,99 @@ export class Viewport {
     for (const c of ['top', 'bottom', 'left', 'right']) {
       const d = document.createElement('div'); d.className = 'mark ' + c; this.root.appendChild(d); this.marks[c] = d;
     }
+    this.buildChrome();
     const ro = new ResizeObserver(() => { this.resize(); });
     ro.observe(this.root);
     this.bind();
+  }
+
+  private buildChrome() {
+    this.seriesBtn.type = 'button'; this.maxBtn.type = 'button';
+    this.seriesBtn.title = 'Change series in this viewport';
+    this.maxBtn.title = 'Maximise / restore (double-click)';
+    this.maxBtn.setAttribute('aria-label', 'Maximise or restore viewport');
+    this.maxBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+    this.seriesBtn.onclick = (e) => { e.stopPropagation(); this.onactivate(this); this.onseriesmenu(this, this.seriesBtn); };
+    this.maxBtn.onclick = (e) => { e.stopPropagation(); this.onmaximize(this); };
+    this.head.append(this.seriesBtn, this.maxBtn);
+    this.sbar.append(this.sbTicks, this.sbThumb);
+    this.sbar.title = 'Drag to move through the images';
+    this.sbTicks.width = 1;
+    this.spin.innerHTML = '<i></i>';
+    this.cineBar.innerHTML = '';
+    const cb = (label: string, html: string, f: () => void) => { const b = el('button', '') as HTMLButtonElement; b.type = 'button'; b.title = label; b.setAttribute('aria-label', label); b.innerHTML = html; b.onclick = (e) => { e.stopPropagation(); f(); }; return b; };
+    this.cineBar.append(
+      cb('Slower', '<svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg>', () => this.setFps(this.fps <= 5 ? Math.max(1, this.fps - 1) : this.fps - 5)),
+      cb('Play / pause (Space)', '', () => { this.playCine(); this.oncine(this); }),
+      el('span', 'fps'),
+      cb('Faster', '<svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg>', () => this.setFps(this.fps < 5 ? this.fps + 1 : Math.min(60, this.fps + 5))),
+    );
+    for (const x of [this.head, this.sbar, this.spin, this.cineBar]) this.root.appendChild(x);
+    // slice scrollbar
+    const fromY = (e: PointerEvent) => {
+      const r = this.sbar.getBoundingClientRect();
+      const f = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+      const n = this.count; if (n < 2) return;
+      const target = Math.round(f * (n - 1));
+      if (this.mode === 'stack') this.setIndex(target);
+      else if (this.mode === 'mpr') this.scrollBy(target - this.mprIndex());
+    };
+    this.sbar.addEventListener('pointerdown', (e) => { e.stopPropagation(); this.onactivate(this); this.sbar.setPointerCapture(e.pointerId); this.sbar.classList.add('drag'); fromY(e); });
+    this.sbar.addEventListener('pointermove', (e) => { if (this.sbar.hasPointerCapture(e.pointerId)) fromY(e); });
+    const end = (e: PointerEvent) => { this.sbar.classList.remove('drag'); if (this.sbar.hasPointerCapture(e.pointerId)) this.sbar.releasePointerCapture(e.pointerId); };
+    this.sbar.addEventListener('pointerup', end); this.sbar.addEventListener('pointercancel', end);
+    this.sbar.addEventListener('wheel', (e) => { e.preventDefault(); this.scrollBy(Math.sign(e.deltaY)); }, { passive: false });
+  }
+  setFps(f: number) { this.fps = f; if (this.cineTimer) this.playCine(true); else this.draw(); }
+
+  /** Viewport header, slice bar, loading and cine controls. */
+  chrome() {
+    const s = this.series;
+    const nav = this.mode === 'stack' || this.mode === 'mpr';
+    this.head.hidden = !s || this.mode === 'empty';
+    if (s && !this.head.hidden) {
+      const label = this.mode === 'mpr' ? `${AXIS_NAME[this.axis]} MPR` : this.mode === 'vr' ? '3D volume' : `${s.modality} · Se ${s.number}${s.desc ? ' · ' + s.desc : ''}`;
+      if (this.seriesBtn.dataset.l !== label) {
+        this.seriesBtn.dataset.l = label;
+        this.seriesBtn.innerHTML = '<span></span><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>';
+        this.seriesBtn.firstChild!.textContent = label;
+      }
+    }
+    const n = nav ? this.count : 0;
+    this.sbar.hidden = n < 2;
+    if (n >= 2) {
+      const i = this.mode === 'stack' ? this.index : this.mprIndex();
+      const H = this.sbar.clientHeight;
+      const th = Math.max(16, Math.min(H / 3, H / n));
+      this.sbThumb.style.height = `${th}px`;
+      this.sbThumb.style.transform = `translateY(${(Math.max(0, Math.min(n - 1, i)) / (n - 1)) * (H - th)}px)`;
+      const key = this.mode === 'stack' ? `${s!.uid}|${n}|${cacheEvents.version}` : 'mpr';
+      if (key !== this.tickKey) {
+        this.tickKey = key;
+        const c = this.sbTicks;
+        if (this.mode === 'stack') {
+          const m = Math.min(n, 2048);
+          if (c.height !== m) c.height = m;
+          const g = c.getContext('2d')!;
+          const id = g.createImageData(1, m);
+          for (let y = 0; y < m; y++) {
+            const im = s!.images[Math.floor((y / m) * n)];
+            const on = im && isDecoded(im.id);
+            id.data[y * 4] = on ? 108 : 60; id.data[y * 4 + 1] = on ? 196 : 68; id.data[y * 4 + 2] = on ? 255 : 78; id.data[y * 4 + 3] = on ? 150 : 255;
+          }
+          g.putImageData(id, 0, 0);
+        } else { c.height = 1; const g = c.getContext('2d')!; g.fillStyle = '#3c444e'; g.fillRect(0, 0, 1, 1); }
+      }
+    }
+    this.spin.hidden = !(this.loading && this.mode === 'stack');
+    const cine = !!this.cineTimer || this.cineShown;
+    this.cineBar.hidden = !(this.mode === 'stack' && (cine));
+    if (!this.cineBar.hidden) {
+      (this.cineBar.querySelector('.fps') as HTMLElement).textContent = `${this.fps} fps`;
+      const pb = this.cineBar.children[1] as HTMLElement;
+      const want = this.cineTimer ? 'p' : 's';
+      if (pb.dataset.s !== want) { pb.dataset.s = want; pb.innerHTML = this.cineTimer ? '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>'; }
+    }
   }
 
   // ---------- content ----------
@@ -92,6 +198,7 @@ export class Viewport {
     if (this.mode === 'doc') this.showDoc();
     this.render();
     this.onchange(this);
+    if (app.syncScroll) setTimeout(relink);
   }
   setMpr(axis: 0 | 1 | 2) {
     this.clearExtra();
@@ -107,9 +214,9 @@ export class Viewport {
     this.render();
     this.onchange(this);
   }
-  clear() { this.clearExtra(); this.mode = 'empty'; this.series = undefined; this.img = undefined; this.render(); }
+  clear() { this.clearExtra(); this.mode = 'empty'; this.series = undefined; this.img = undefined; this.preloadFor = ''; this.render(); this.onchange(this); }
   private clearExtra() {
-    this.stopCine();
+    this.stopCine(); this.cineShown = false;
     this.extra?.destroy(); this.extra?.el.remove(); this.extra = undefined;
     this.docEl?.remove(); this.docEl = undefined;
   }
@@ -134,6 +241,7 @@ export class Viewport {
     const w = Math.max(1, Math.round(r.width * this.dpr)), h = Math.max(1, Math.round(r.height * this.dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
     this.extra?.resize();
+    this.tickKey = '';
     this.draw();
   }
 
@@ -146,6 +254,7 @@ export class Viewport {
       const im = s.images[this.index];
       if (!im) { this.draw(); return; }
       this.loading = true;
+      if (!isDecoded(im.id)) this.chrome();
       try {
         const f = await getFrame(im);
         if (t !== this.token) return;
@@ -163,6 +272,7 @@ export class Viewport {
         };
         this.error = '';
         this.prefetch();
+        this.preloadAll();
       } catch (e: any) {
         if (t !== this.token) return;
         this.img = undefined; this.error = e?.message ?? String(e);
@@ -179,6 +289,26 @@ export class Viewport {
     this.draw();
   }
 
+  /** Decode the whole series in the background, nearest images first, like a PACS pre-fetch. */
+  private preloadAll() {
+    const s = this.series!;
+    if (this.preloadFor === s.uid) return;
+    this.preloadFor = s.uid;
+    const t = ++this.preloadToken;
+    const first = s.images[0];
+    const est = (first ? first.rows * first.cols * (first.color ? 3 : 2) : 0) * s.images.length;
+    const reach = est > 6e8 ? 40 : Infinity;
+    const order = s.images.map((im, i) => ({ im, d: Math.abs(i - this.index) })).filter((x) => x.d <= reach).sort((a, b) => a.d - b.d).map((x) => x.im);
+    let i = 0;
+    const step = async () => {
+      if (t !== this.preloadToken || this.series !== s || this.mode !== 'stack') return;
+      const batch = order.slice(i, i + 4); i += 4;
+      if (!batch.length) return;
+      await Promise.all(batch.map((im) => getFrame(im).catch(() => {})));
+      setTimeout(step, 0);
+    };
+    setTimeout(step, 30);
+  }
   private prefetch() {
     const s = this.series!;
     for (let d = 1; d <= 6; d++) for (const i of [this.index + d, this.index - d]) if (s.images[i]) getFrame(s.images[i]).catch(() => {});
@@ -321,6 +451,7 @@ export class Viewport {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = '#000'; g.fillRect(0, 0, cw, ch);
     this.updateCorners();
+    this.chrome();
     if (this.mode === 'doc' || this.mode === 'vr' || this.mode === 'empty') return;
     if (!this.img) {
       g.fillStyle = '#9aa3ad'; g.font = `${13 * this.dpr}px Inter, system-ui, sans-serif`; g.textAlign = 'center';
@@ -361,7 +492,7 @@ export class Viewport {
     const nice = [1, 2, 5, 10, 20, 50, 100, 200, 500].find((v) => v >= target) ?? 500;
     const L = nice * pxPerMm;
     const g = this.g, d = this.dpr;
-    const x = this.canvas.width - 14 * d, y0 = this.canvas.height / 2 - L / 2;
+    const x = this.canvas.width - 26 * d, y0 = this.canvas.height / 2 - L / 2;
     g.strokeStyle = '#cfd6dd'; g.lineWidth = 1 * d;
     g.beginPath(); g.moveTo(x, y0); g.lineTo(x, y0 + L);
     for (let i = 0; i <= 10; i++) { const tl = i % 5 === 0 ? 8 : 4; g.moveTo(x, y0 + (L * i) / 10); g.lineTo(x - tl * d, y0 + (L * i) / 10); }
@@ -578,7 +709,7 @@ export class Viewport {
     const s = this.series;
     if (!s || this.mode === 'empty') { for (const k in C) C[k].textContent = ''; for (const k in this.marks) this.marks[k].textContent = ''; return; }
     const st = s.study;
-    C.tl.textContent = [st.patientName, st.patientId && `ID ${st.patientId}`, [fmtDate(st.birthDate), st.sex].filter(Boolean).join('  ')].filter(Boolean).join('\n');
+    C.tl.textContent = [st.patientName, st.patientId && `ID ${st.patientId}`, [fmtDate(st.birthDate), st.age && st.age.replace(/^0+/, ''), st.sex].filter(Boolean).join('  '), st.accession && `Acc ${st.accession}`].filter(Boolean).join('\n');
     const sub = this.mode === 'mpr' ? `${AXIS_NAME[this.axis]} MPR${app.mpr!.slab ? ` · ${app.mpr!.mode.toUpperCase()} ${app.mpr!.slab} mm` : ''}` : this.mode === 'vr' ? '3D volume' : '';
     C.tr.textContent = [st.desc, `${fmtDate(st.date)} ${fmtTime(st.time)}`.trim(), `${s.modality} · Se ${s.number} ${s.desc}`.trim(), sub].filter(Boolean).join('\n');
     if (this.mode === 'vr') { C.bl.textContent = 'Drag to rotate · wheel to zoom'; C.br.textContent = ''; for (const k in this.marks) this.marks[k].textContent = ''; return; }
@@ -589,6 +720,12 @@ export class Viewport {
       const ii = im?.image;
       if (ii?.location != null) lines.push(`Loc ${ii.location.toFixed(1)} mm`);
       if (ii?.thickness) lines.push(`Thk ${ii.thickness.toFixed(1)} mm`);
+      const ds = ii?.inst.ds;
+      if (ds) {
+        const f = (v: number, d = 0) => (isFinite(v) ? v.toFixed(d) : '');
+        if (s.modality === 'CT') { const kv = f(ds.num(T.KVP)), ma = f(ds.num(0x00181151)); if (kv || ma) lines.push([kv && `${kv} kV`, ma && `${ma} mA`].filter(Boolean).join('  ')); }
+        else if (s.modality === 'MR') { const tr = f(ds.num(0x00180080)), te = f(ds.num(0x00180081)); if (tr || te) lines.push([tr && `TR ${tr}`, te && `TE ${te}`].filter(Boolean).join('  ')); }
+      }
     } else if (this.mode === 'mpr') {
       lines.push(`Sl ${this.mprIndex() + 1} / ${this.mprCount()}`);
     }
@@ -599,7 +736,8 @@ export class Viewport {
     }
     if (this.cineTimer) lines.push(`Cine ${this.fps} fps`);
     C.bl.textContent = lines.join('\n');
-    C.br.textContent = im ? [`W ${round(this.ww)}  L ${round(this.wc)}`, `Zoom ${(this.zoomFactor() * 100).toFixed(0)}%`, im.color ? 'Colour' : ''].filter(Boolean).join('\n') : '';
+    const pre = im && !im.color && s.modality === 'CT' ? PRESETS.find((p) => Math.abs(p.ww - this.ww) < 0.5 && Math.abs(p.wc - this.wc) < 0.5)?.name : '';
+    C.br.textContent = im ? [pre || '', `W ${round(this.ww)}  L ${round(this.wc)}`, `Zoom ${(this.zoomFactor() * 100).toFixed(0)}%`, im.color ? 'Colour' : ''].filter(Boolean).join('\n') : '';
     // orientation markers
     if (im?.geo && app.overlays) {
       const M = this.matrix().inverse();
@@ -637,7 +775,7 @@ export class Viewport {
   }
   setIndex(i: number) { if (this.mode === 'stack') { this.index = Math.max(0, Math.min(this.series!.images.length - 1, i)); this.render(); this.afterScroll(); } }
   private afterScroll() {
-    if (app.syncScroll && this.img?.geo) syncFrom(this);
+    if (app.syncScroll) syncFrom(this);
     redrawOthers(this);
     this.onchange(this);
   }
@@ -651,6 +789,7 @@ export class Viewport {
       const c = this.series!.images.length;
       this.index = (this.index + 1) % c; this.render(); redrawOthers(this);
     };
+    this.cineShown = true;
     this.cineTimer = window.setInterval(tick, 1000 / this.fps);
     this.draw();
   }
@@ -660,7 +799,7 @@ export class Viewport {
   private bind() {
     const c = this.canvas;
     const pts = new Map<number, { x: number; y: number }>();
-    let drag: null | { kind: string; x: number; y: number; ww: number; wc: number; zoom: number; panX: number; panY: number; acc: number; ann?: Ann; handle?: number; startP?: V3; orig?: V3[]; ang?: V3 } = null;
+    let drag: null | { ctx?: boolean; moved?: number; kind: string; x: number; y: number; ww: number; wc: number; zoom: number; panX: number; panY: number; acc: number; ann?: Ann; handle?: number; startP?: V3; orig?: V3[]; ang?: V3 } = null;
     let pinch: { d: number; zoom: number; mx: number; my: number; panX: number; panY: number } | null = null;
     const pos = (e: PointerEvent | WheelEvent | MouseEvent) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * this.dpr, (e.clientY - r.top) * this.dpr] as [number, number]; };
 
@@ -681,7 +820,8 @@ export class Viewport {
       let kind: string = app.tool;
       if (e.button === 1 || (e.button === 0 && e.shiftKey)) kind = 'pan';
       else if (e.button === 2 || (e.button === 0 && (e.ctrlKey || e.metaKey))) kind = 'zoom';
-      drag = { kind, x, y, ww: this.ww, wc: this.wc, zoom: this.zoom, panX: this.panX, panY: this.panY, acc: 0 };
+      drag = { kind, x, y, ww: this.ww, wc: this.wc, zoom: this.zoom, panX: this.panX, panY: this.panY, acc: 0, ctx: e.button === 2 || (e.button === 0 && e.ctrlKey && !e.metaKey), moved: 0 };
+      if (drag.ctx) return;
       if (isAnnTool(kind)) this.annDown(drag, x, y, kind as AnnKind);
       else if (kind === 'crosshair') this.crossDown(drag, x, y);
       else if (kind === 'magnify') { this.loupe = [x, y]; this.draw(); }
@@ -710,6 +850,8 @@ export class Viewport {
         return;
       }
       const dx = (x - drag.x) / this.dpr, dy = (y - drag.y) / this.dpr;
+      drag.moved = Math.max(drag.moved ?? 0, Math.hypot(dx, dy));
+      if (drag.ctx && drag.moved < 4) return;
       switch (drag.kind) {
         case 'wl': {
           const range = this.img ? Math.max(1, this.img.max - this.img.min) : 1000;
@@ -735,6 +877,13 @@ export class Viewport {
       if (pts.size < 2) pinch = null;
       if (!drag) return;
       const [x, y] = pos(e);
+      if (drag.ctx && (drag.moved ?? 0) < 4) {
+        const hit = this.hitTest(x, y);
+        if (hit) { this.selected = hit.ann.id; this.draw(); }
+        drag = null;
+        this.oncontext(this, e.clientX, e.clientY, hit?.ann.id ?? null);
+        return;
+      }
       if (drag.kind === 'magnify') { this.loupe = null; this.draw(); }
       else if (isAnnTool(drag.kind) || drag.kind === 'moveAnn') this.annUp(drag, x, y);
       drag = null;
@@ -907,6 +1056,21 @@ export class Viewport {
     }
     redrawAll();
   }
+  /** Position of the current slice along the series' own normal (mm), for linked scrolling. */
+  stackPos(): number | null {
+    if (this.mode !== 'stack') return null;
+    const n0 = this.series!.images[0]?.geo?.normal, im = this.series!.images[this.index];
+    if (!n0 || !im?.geo) return null;
+    return dot(im.geo.origin, n0);
+  }
+  jumpToPos(t: number) {
+    if (this.mode !== 'stack') return;
+    const n0 = this.series!.images[0]?.geo?.normal;
+    if (!n0) return;
+    let best = -1, bd = Infinity;
+    this.series!.images.forEach((im, i) => { if (!im.geo) return; const d = Math.abs(dot(im.geo.origin, n0) - t); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0 && best !== this.index) { this.index = best; this.render(); this.onchange(this); }
+  }
   /** Move a stack to the slice closest to patient point p. */
   jumpTo(p: V3) {
     if (this.mode !== 'stack') return;
@@ -931,13 +1095,26 @@ let wheelAcc = 0;
 export function redrawAll() { for (const v of viewports) v.draw(); }
 function redrawOthers(vp: Viewport) { for (const v of viewports) if (v !== vp) v.draw(); }
 
+let anchors: Map<Viewport, number> | null = null;
+/** Remember where each stack is now, so linked scrolling keeps these offsets (studies without a shared frame of reference). */
+export function relink() {
+  anchors = new Map();
+  for (const v of viewports) { const p = v.stackPos(); if (p != null) anchors.set(v, p); }
+}
 function syncFrom(vp: Viewport) {
-  const im = vp.img!;
-  const c = vp.imgToPatient(im.w / 2, im.h / 2);
+  if (vp.mode !== 'stack') return;
+  const s = vp.series!, im = s.images[vp.index], n0 = s.images[0]?.geo?.normal;
+  if (!im?.geo || !n0) return;
+  const g = im.geo;
+  const c = madd(madd(g.origin, g.row, (im.cols * g.spacing[0]) / 2), g.col, (im.rows * g.spacing[1]) / 2);
   for (const v of viewports) {
-    if (v === vp || v.mode !== 'stack' || !v.img?.geo || v.img.fr !== im.fr) continue;
-    if (Math.abs(dot(v.img.geo.n, im.geo!.n)) < 0.95) continue;
-    v.jumpTo(c);
+    if (v === vp || v.mode !== 'stack') continue;
+    const vn = v.series!.images[0]?.geo?.normal;
+    if (!vn || Math.abs(dot(vn, n0)) < 0.95) continue;
+    if (s.frameOfRef && v.series!.frameOfRef === s.frameOfRef) { v.jumpTo(c); continue; }
+    const pa = vp.stackPos(), a0 = anchors?.get(vp), b0 = anchors?.get(v);
+    if (pa == null || a0 == null || b0 == null) continue;
+    v.jumpToPos(b0 + Math.sign(dot(vn, n0)) * (pa - a0));
   }
 }
 
@@ -949,6 +1126,7 @@ function volCorner(vol: any, i: number, j: number, k: number): V3 {
   return madd(p, vol.kv, k * (nz - 1));
 }
 
+function el(tag: string, cls: string) { const e = document.createElement(tag); if (cls) e.className = cls; return e; }
 const isAnnTool = (t: string): t is AnnKind => ['length', 'angle', 'cobb', 'ellipse', 'rect', 'probe', 'arrow', 'text'].includes(t);
 const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
 function round(v: number) { return Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v).toString() : v.toFixed(1); }
