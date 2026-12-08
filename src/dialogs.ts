@@ -275,6 +275,7 @@ export function helpDialog() {
     ['Middle drag / Shift+drag', 'Pan'], ['Wheel', 'Scroll slices'], ['Ctrl+wheel', 'Zoom at pointer'], ['Two fingers', 'Pinch to zoom and pan'],
     ['Double-click  /  Enter', 'Maximise / restore viewport'], ['Slice bar (right edge)', 'Drag to move through the series; shading shows loaded images'],
     ['W  P  Z  S  M', 'Window, pan, zoom, scroll, magnifier'], ['L  A  C  E  R  V', 'Length, angle, Cobb, ellipse, rectangle, point value'],
+    ['D', 'Freehand outline (area, mean, SD)'], ['*', 'Star / unstar key image'], ['Y', 'Teaching mode: hide names, IDs, dates'], ['Ctrl+K  or  /', 'Search every command'],
     ['X', 'Crosshair (link a point across views)'], ['↑ ↓  PgUp PgDn  Home End', 'Move through slices'], ['← →', 'Previous / next series'],
     ['1 – 8', 'CT window presets'], ['0  /  9', 'Default window  /  auto contrast'], ['+  −', 'Zoom in / out'], ['I', 'Invert'],
     ['[  ]', 'Rotate left / right'], ['H  J', 'Flip horizontal / vertical'], ['F', 'Reset view'], ['Space', 'Play / stop cine'],

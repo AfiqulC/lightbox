@@ -1,7 +1,7 @@
 import { V3 } from './math';
 import { Volume, SlabMode } from './volume';
 
-export type Tool = 'wl' | 'pan' | 'zoom' | 'scroll' | 'crosshair' | 'length' | 'angle' | 'cobb' | 'ellipse' | 'rect' | 'probe' | 'arrow' | 'text' | 'magnify';
+export type Tool = 'wl' | 'pan' | 'zoom' | 'scroll' | 'crosshair' | 'length' | 'angle' | 'cobb' | 'ellipse' | 'rect' | 'probe' | 'arrow' | 'text' | 'magnify' | 'freehand' | 'calibrate';
 
 export interface MprState {
   vol: Volume;
@@ -18,6 +18,7 @@ export const app = {
   syncScroll: false,
   syncWL: false,
   overlays: true,
+  hidePHI: false, // teaching mode: hide names, IDs and dates
   smooth: true,
   mpr: null as MprState | null,
   listeners: new Set<(what: string) => void>(),

@@ -7,6 +7,34 @@ import { resample, volumeCenter, toVoxel } from './volume';
 import { Ann, AnnKind, POINTS_NEEDED, annotations, newId } from './annotations';
 import { T } from './dicom/dict';
 
+/** Colour maps applied to greyscale images (index 0–255 -> RGB). */
+export const CMAPS: Record<string, [number, number, number, number][] | null> = {
+  Grey: null,
+  'Hot iron': [[0, 0, 0, 0], [0.33, 1, 0, 0], [0.66, 1, 1, 0], [1, 1, 1, 1]],
+  PET: [[0, 0, 0, 0], [0.15, 0.35, 0, 0.55], [0.35, 0, 0.2, 1], [0.5, 0, 0.85, 0.3], [0.68, 1, 1, 0], [0.85, 1, 0.15, 0], [1, 1, 1, 1]],
+  Rainbow: [[0, 0, 0, 0.5], [0.12, 0, 0, 1], [0.37, 0, 1, 1], [0.62, 1, 1, 0], [0.87, 1, 0, 0], [1, 0.5, 0, 0]],
+  Bone: [[0, 0, 0, 0], [0.375, 0.32, 0.32, 0.45], [0.75, 0.65, 0.78, 0.78], [1, 1, 1, 1]],
+};
+const lutCache = new Map<string, Uint32Array>();
+function cmapLut(name: string): Uint32Array | null {
+  const stops = CMAPS[name];
+  if (!stops) return null;
+  let l = lutCache.get(name);
+  if (l) return l;
+  l = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let k = 1; while (k < stops.length - 1 && stops[k][0] < t) k++;
+    const a = stops[k - 1], b = stops[k], f = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
+    const c = [1, 2, 3].map((j) => Math.round(255 * Math.max(0, Math.min(1, a[j] + (b[j] - a[j]) * f))));
+    l[i] = 0xff000000 | (c[2] << 16) | (c[1] << 8) | c[0];
+  }
+  lutCache.set(name, l);
+  return l;
+}
+/** Per-series pixel calibration for images without patient geometry (mm per stored mm/px). */
+export const calibration = new Map<string, number>();
+
 export interface DisplayImage {
   key: string;
   w: number; h: number; color: boolean;
@@ -43,6 +71,7 @@ export class Viewport {
   axis: 0 | 1 | 2 = 0;
   img?: DisplayImage;
   ww = 400; wc = 40; wlSet = false;
+  cmap = 'Grey';
   zoom = 1; panX = 0; panY = 0; rot = 0; flipH = false; flipV = false; invert = false;
   off = document.createElement('canvas');
   offKey = '';
@@ -63,7 +92,10 @@ export class Viewport {
   onactivate: (vp: Viewport) => void = () => {};
   onmaximize: (vp: Viewport) => void = () => {};
   onchange: (vp: Viewport) => void = () => {};
-  ontext: (vp: Viewport, x: number, y: number, done: (t: string) => void) => void = () => {};
+  ontext: (vp: Viewport, x: number, y: number, done: (t: string) => void, opts?: { placeholder?: string; number?: boolean; value?: string }) => void = () => {};
+  isKey: (vp: Viewport) => boolean = () => false;
+  onkey: (vp: Viewport) => void = () => {};
+  oncalibrated: (vp: Viewport) => void = () => {};
   oncontext: (vp: Viewport, clientX: number, clientY: number, annId: string | null) => void = () => {};
   onseriesmenu: (vp: Viewport, anchor: HTMLElement) => void = () => {};
   oncine: (vp: Viewport) => void = () => {};
@@ -71,6 +103,7 @@ export class Viewport {
   head = el('div', 'vp-head');
   seriesBtn = el('button', 'vh-series') as HTMLButtonElement;
   maxBtn = el('button', 'vh-btn') as HTMLButtonElement;
+  keyBtn = el('button', 'vh-btn vh-key') as HTMLButtonElement;
   sbar = el('div', 'sbar');
   sbTicks = el('canvas', 'sb-ticks') as HTMLCanvasElement;
   sbThumb = el('div', 'sb-thumb');
@@ -105,7 +138,12 @@ export class Viewport {
     this.maxBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
     this.seriesBtn.onclick = (e) => { e.stopPropagation(); this.onactivate(this); this.onseriesmenu(this, this.seriesBtn); };
     this.maxBtn.onclick = (e) => { e.stopPropagation(); this.onmaximize(this); };
-    this.head.append(this.seriesBtn, this.maxBtn);
+    this.keyBtn.type = 'button';
+    this.keyBtn.title = 'Star as key image (*)';
+    this.keyBtn.setAttribute('aria-label', 'Star as key image');
+    this.keyBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>';
+    this.keyBtn.onclick = (e) => { e.stopPropagation(); this.onactivate(this); this.onkey(this); };
+    this.head.append(this.seriesBtn, this.keyBtn, this.maxBtn);
     this.sbar.append(this.sbTicks, this.sbThumb);
     this.sbar.title = 'Drag to move through the images';
     this.sbTicks.width = 1;
@@ -149,6 +187,8 @@ export class Viewport {
         this.seriesBtn.firstChild!.textContent = label;
       }
     }
+    this.keyBtn.hidden = !nav || !this.img;
+    this.keyBtn.classList.toggle('on', !this.keyBtn.hidden && this.isKey(this));
     const n = nav ? this.count : 0;
     this.sbar.hidden = n < 2;
     if (n >= 2) {
@@ -190,7 +230,7 @@ export class Viewport {
   setSeries(s: Series, index?: number) {
     this.clearExtra();
     this.mode = s.kind === 'image' ? 'stack' : 'doc';
-    this.series = s;
+    this.series = s; this.cmap = 'Grey';
     this.index = index ?? Math.floor((s.images.length - 1) / 2);
     if (s.images.length < 20 && index == null) this.index = 0;
     this.wlSet = false; this.resetView(false);
@@ -259,13 +299,14 @@ export class Viewport {
         const f = await getFrame(im);
         if (t !== this.token) return;
         const geo = im.geo;
-        const sp = im.spacing ?? [1, 1];
+        const cal = calibration.get(s.uid);
+        const sp: [number, number] = cal ? [(im.spacing?.[0] ?? 1) * cal, (im.spacing?.[1] ?? 1) * cal] : im.spacing ?? [1, 1];
         let min = 0, max = 255;
         if (!f.color) { const a = f.min * im.slope + im.intercept, b = f.max * im.slope + im.intercept; min = Math.min(a, b); max = Math.max(a, b); }
         this.img = {
           key: im.id, w: f.w, h: f.h, color: f.color, data: f.data, slope: im.slope, intercept: im.intercept,
-          min, max, sx: sp[0], sy: sp[1], calibrated: !!im.spacing,
-          spacingNote: !im.spacing ? 'px' : im.spacingIsCalibrated ? '' : ' (detector)',
+          min, max, sx: sp[0], sy: sp[1], calibrated: !!im.spacing || !!cal,
+          spacingNote: cal ? ' (cal.)' : !im.spacing ? 'px' : im.spacingIsCalibrated ? '' : ' (detector)',
           geo: geo ? { origin: geo.origin, u: geo.row, v: geo.col, n: geo.normal } : undefined,
           fr: s.frameOfRef, tol: Math.max(0.5, (im.thickness ?? 1) / 2), mono1: im.mono1,
           wc: f.color ? 127.5 : im.wc ?? (min + max) / 2, ww: f.color ? 255 : im.ww ?? Math.max(1, max - min), series: s, imgKey: im.id, image: im,
@@ -403,7 +444,7 @@ export class Viewport {
   }
   private buildOffscreen() {
     const im = this.img!;
-    const key = `${im.key}|${this.ww}|${this.wc}|${this.invert}`;
+    const key = `${im.key}|${this.ww}|${this.wc}|${this.invert}|${this.cmap}`;
     if (key === this.offKey) return;
     this.offKey = key;
     if (this.off.width !== im.w || this.off.height !== im.h) { this.off.width = im.w; this.off.height = im.h; }
@@ -432,15 +473,16 @@ export class Viewport {
         y = y < 0 ? 0 : y > 255 ? 255 : y;
         return flip ? 255 - y : y;
       };
+      const pal = cmapLut(this.cmap);
       const isInt = !(d instanceof Float32Array);
       let rmin = Infinity, rmax = -Infinity;
       if (isInt) { for (let i = 0; i < n; i++) { const v = d[i]; if (v < rmin) rmin = v; if (v > rmax) rmax = v; } }
       if (isInt && rmax - rmin < 1 << 20) {
         const lut = new Uint32Array(rmax - rmin + 1);
-        for (let v = rmin; v <= rmax; v++) { const y = f(v) | 0; lut[v - rmin] = 0xff000000 | (y << 16) | (y << 8) | y; }
+        for (let v = rmin; v <= rmax; v++) { const y = f(v) | 0; lut[v - rmin] = pal ? pal[y] : 0xff000000 | (y << 16) | (y << 8) | y; }
         for (let i = 0; i < n; i++) out[i] = lut[d[i] - rmin];
       } else {
-        for (let i = 0; i < n; i++) { const y = f(d[i]) | 0; out[i] = 0xff000000 | (y << 16) | (y << 8) | y; }
+        for (let i = 0; i < n; i++) { const y = f(d[i]) | 0; out[i] = pal ? pal[y] : 0xff000000 | (y << 16) | (y << 8) | y; }
       }
     }
     og.putImageData(id, 0, 0);
@@ -469,6 +511,7 @@ export class Viewport {
     this.drawRefLines();
     this.drawAnnotations();
     this.drawScale();
+    this.drawColorBar();
     if (this.loupe) this.drawLoupe();
   }
 
@@ -485,6 +528,16 @@ export class Viewport {
     g.strokeStyle = '#fff'; g.lineWidth = 1.5 * this.dpr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
   }
 
+  private drawColorBar() {
+    const pal = this.img && !this.img.color ? cmapLut(this.cmap) : null;
+    if (!pal || !app.overlays) return;
+    const g = this.g, d = this.dpr;
+    const x = 30 * d, h = Math.min(160 * d, this.canvas.height * 0.3), y0 = this.canvas.height / 2 - h / 2, w = 8 * d;
+    for (let i = 0; i < h; i++) { const c = pal[Math.round(255 * (1 - i / h))]; g.fillStyle = `rgb(${c & 255},${(c >> 8) & 255},${(c >> 16) & 255})`; g.fillRect(x, y0 + i, w, 1.5); }
+    g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1; g.strokeRect(x, y0, w, h);
+    g.fillStyle = '#cfd6dd'; g.font = `${10.5 * d}px Inter, system-ui, sans-serif`; g.textAlign = 'left';
+    g.fillText(round(this.wc + this.ww / 2), x + w + 4 * d, y0 + 8 * d); g.fillText(round(this.wc - this.ww / 2), x + w + 4 * d, y0 + h);
+  }
   private drawScale() {
     if (!app.overlays || !this.img?.calibrated) return;
     const M = this.matrix();
@@ -604,13 +657,16 @@ export class Viewport {
         case 'rect': if (P.length > 1) this.rectPath(a); break;
         case 'probe': g.arc(P[0][0], P[0][1], 3 * d, 0, Math.PI * 2); break;
         case 'text': break;
+        case 'freehand': if (P.length > 1) { g.moveTo(...P[0]); for (const p of P.slice(1)) g.lineTo(...p); if (a !== this.draft) g.closePath(); } break;
+        case 'calibrate': if (P.length > 1) { g.moveTo(...P[0]); g.lineTo(...P[1]); } break;
       }
       g.stroke();
-      if (sel || a === this.draft) for (const p of P) { g.beginPath(); g.arc(p[0], p[1], 3.5 * d, 0, Math.PI * 2); g.stroke(); }
+      if ((sel || a === this.draft) && a.kind !== 'freehand') for (const p of P) { g.beginPath(); g.arc(p[0], p[1], 3.5 * d, 0, Math.PI * 2); g.stroke(); }
       // label
       const text = a.kind === 'text' ? [a.text ?? ''] : a.kind === 'arrow' && a.text ? [a.text] : lines;
       if (text.length && text[0]) {
-        const anchor = a.kind === 'ellipse' || a.kind === 'rect' ? [Math.max(P[0][0], P[1]?.[0] ?? 0) + 8 * d, Math.min(P[0][1], P[1]?.[1] ?? P[0][1])]
+        const anchor = a.kind === 'freehand' ? [Math.max(...P.map((p) => p[0])) + 8 * d, Math.min(...P.map((p) => p[1]))]
+          : a.kind === 'ellipse' || a.kind === 'rect' ? [Math.max(P[0][0], P[1]?.[0] ?? 0) + 8 * d, Math.min(P[0][1], P[1]?.[1] ?? P[0][1])]
           : a.kind === 'arrow' ? [P[1]?.[0] ?? P[0][0], (P[1]?.[1] ?? P[0][1]) + 16 * d]
           : [P[P.length - 1][0] + 8 * d, P[P.length - 1][1] - 6 * d];
         g.textAlign = 'left';
@@ -646,7 +702,33 @@ export class Viewport {
     };
     const fmtL = (mm: number) => unitMm ? (mm >= 100 ? `${(mm / 10).toFixed(1)} cm` : `${mm.toFixed(1)} mm`) + im.spacingNote : `${mm.toFixed(0)} px`;
     switch (a.kind) {
-      case 'length': return a.pts.length > 1 ? [fmtL(dist(a.pts[0], a.pts[1]))] : [];
+      case 'length': case 'calibrate': return a.pts.length > 1 ? [fmtL(dist(a.pts[0], a.pts[1]))] : [];
+      case 'freehand': {
+        if (a.pts.length < 3) return [];
+        const q = a.pts.map((p) => this.patientToImg(p));
+        let A = 0, per = 0;
+        for (let i = 0; i < q.length; i++) {
+          const j = (i + 1) % q.length;
+          A += q[i][0] * q[j][1] - q[j][0] * q[i][1];
+          per += Math.hypot((q[j][0] - q[i][0]) * im.sx, (q[j][1] - q[i][1]) * im.sy);
+        }
+        const areaPx = Math.abs(A) / 2, area = areaPx * im.sx * im.sy;
+        const out = [unitMm ? (area >= 100 ? `Area ${(area / 100).toFixed(2)} cm²` : `Area ${area.toFixed(1)} mm²`) : `Area ${areaPx.toFixed(0)} px²`];
+        if (!im.color) {
+          const poly = q.map((p) => [p[0], p[1]] as [number, number]);
+          const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+          let n = 0, sm = 0, s2 = 0, mn = Infinity, mx = -Infinity;
+          for (let y = Math.max(0, Math.floor(Math.min(...ys))); y <= Math.min(im.h - 1, Math.ceil(Math.max(...ys))); y++)
+            for (let x = Math.max(0, Math.floor(Math.min(...xs))); x <= Math.min(im.w - 1, Math.ceil(Math.max(...xs))); x++) {
+              if (!inPoly(x + 0.5, y + 0.5, poly)) continue;
+              const v = im.data[y * im.w + x] * im.slope + im.intercept;
+              n++; sm += v; s2 += v * v; if (v < mn) mn = v; if (v > mx) mx = v;
+            }
+          if (n) { const mean = sm / n, sd = Math.sqrt(Math.max(0, s2 / n - mean * mean)); out.push(`Mean ${round(mean)}${u}  SD ${round(sd)}`, `Min ${round(mn)}  Max ${round(mx)}`); }
+        }
+        if (unitMm) out.push(`Perimeter ${per >= 100 ? (per / 10).toFixed(1) + ' cm' : per.toFixed(1) + ' mm'}`);
+        return out;
+      }
       case 'angle': {
         if (a.pts.length < 3) return [];
         const v1 = sub(a.pts[0], a.pts[1]), v2 = sub(a.pts[2], a.pts[1]);
@@ -710,9 +792,10 @@ export class Viewport {
     const s = this.series;
     if (!s || this.mode === 'empty') { for (const k in C) C[k].textContent = ''; for (const k in this.marks) this.marks[k].textContent = ''; return; }
     const st = s.study;
-    C.tl.textContent = [st.patientName, st.patientId && `ID ${st.patientId}`, [fmtDate(st.birthDate), st.age && st.age.replace(/^0+/, ''), st.sex].filter(Boolean).join('  '), st.accession && `Acc ${st.accession}`].filter(Boolean).join('\n');
+    if (app.hidePHI) C.tl.textContent = ['Teaching mode', [st.age && st.age.replace(/^0+/, ''), st.sex].filter(Boolean).join('  ')].filter(Boolean).join('\n');
+    else C.tl.textContent = [st.patientName, st.patientId && `ID ${st.patientId}`, [fmtDate(st.birthDate), st.age && st.age.replace(/^0+/, ''), st.sex].filter(Boolean).join('  '), st.accession && `Acc ${st.accession}`].filter(Boolean).join('\n');
     const sub = this.mode === 'mpr' ? `${AXIS_NAME[this.axis]} MPR${app.mpr!.slab ? ` · ${app.mpr!.mode.toUpperCase()} ${app.mpr!.slab} mm` : ''}` : this.mode === 'vr' ? '3D volume' : '';
-    C.tr.textContent = [st.desc, `${fmtDate(st.date)} ${fmtTime(st.time)}`.trim(), `${s.modality} · Se ${s.number} ${s.desc}`.trim(), sub].filter(Boolean).join('\n');
+    C.tr.textContent = [st.desc, app.hidePHI ? '' : `${fmtDate(st.date)} ${fmtTime(st.time)}`.trim(), `${s.modality} · Se ${s.number} ${s.desc}`.trim(), sub].filter(Boolean).join('\n');
     if (this.mode === 'vr') { C.bl.textContent = 'Drag to rotate · wheel to zoom'; C.br.textContent = ''; for (const k in this.marks) this.marks[k].textContent = ''; return; }
     const im = this.img;
     const lines: string[] = [];
@@ -738,7 +821,7 @@ export class Viewport {
     if (this.cineTimer) lines.push(`Cine ${this.fps} fps`);
     C.bl.textContent = lines.join('\n');
     const pre = im && !im.color && s.modality === 'CT' ? matchPreset(this.ww, this.wc)?.name : '';
-    C.br.textContent = im ? [pre || '', `W ${round(this.ww)}  L ${round(this.wc)}`, `Zoom ${(this.zoomFactor() * 100).toFixed(0)}%`, im.color ? 'Colour' : ''].filter(Boolean).join('\n') : '';
+    C.br.textContent = im ? [pre || '', !im.color && this.cmap !== 'Grey' ? this.cmap : '', `W ${round(this.ww)}  L ${round(this.wc)}`, `Zoom ${(this.zoomFactor() * 100).toFixed(0)}%`, im.color ? 'Colour' : ''].filter(Boolean).join('\n') : '';
     // orientation markers
     if (im?.geo && app.overlays) {
       const M = this.matrix().inverse();
@@ -918,7 +1001,7 @@ export class Viewport {
     for (const a of [...annotations.list].reverse()) {
       if (!this.annVisible(a)) continue;
       const P = a.pts.map((p) => { const q = this.patientToImg(p); return this.toCanvas(q[0], q[1]); });
-      for (let i = 0; i < P.length; i++) if (Math.hypot(P[i][0] - x, P[i][1] - y) < r) return { ann: a, handle: i };
+      if (a.kind !== 'freehand') for (let i = 0; i < P.length; i++) if (Math.hypot(P[i][0] - x, P[i][1] - y) < r) return { ann: a, handle: i };
       // body hit: segments
       const segs: [number, number][] = a.kind === 'cobb' ? [[0, 1], [2, 3]] : a.kind === 'angle' ? [[0, 1], [1, 2]] : a.kind === 'length' || a.kind === 'arrow' ? [[0, 1]] : [];
       for (const [i, j] of segs) if (P[j] && segDist(x, y, P[i], P[j]) < r) return { ann: a, handle: -1 };
@@ -927,6 +1010,7 @@ export class Viewport {
         if (x > x0 && x < x1 && y > y0 && y < y1) return { ann: a, handle: -1 };
       }
       if (a.kind === 'text' && Math.hypot(P[0][0] - x, P[0][1] - y) < 40 * this.dpr) return { ann: a, handle: 0 };
+      if (a.kind === 'freehand' && inPoly(x, y, P)) return { ann: a, handle: -1 };
     }
     return null;
   }
@@ -950,8 +1034,9 @@ export class Viewport {
       drag.ann = this.draft; this.draw(); return;
     }
     const im = this.img!;
+    if (kind === 'calibrate' && im.geo) { this.oncalibrated(this); return; }
     this.draft = { id: newId(), kind, pts: [p, p], series: im.series.uid, imgKey: im.geo ? undefined : im.imgKey };
-    if (kind === 'probe' || kind === 'text') this.draft.pts = [p];
+    if (kind === 'probe' || kind === 'text' || kind === 'freehand') this.draft.pts = [p];
     this.draftOpen = false; this.draftWaiting = false;
     drag.ann = this.draft; this.selected = this.draft.id;
     this.draw();
@@ -967,6 +1052,11 @@ export class Viewport {
     }
     if (!this.draft) return;
     const pts = this.draft.pts;
+    if (this.draft.kind === 'freehand') {
+      const q = this.patientToImg(pts[pts.length - 1]), [lx, ly] = this.toCanvas(q[0], q[1]);
+      if (Math.hypot(lx - x, ly - y) > 3 * this.dpr) pts.push(p);
+      this.draw(); return;
+    }
     pts[pts.length - 1] = p;
     this.draw();
   }
@@ -989,6 +1079,7 @@ export class Viewport {
       return;
     }
     if (d.kind === 'probe') { this.draft = null; annotations.add(d); return; }
+    if (d.kind === 'freehand') { this.draft = null; if (d.pts.length >= 3) annotations.add(d); else this.draw(); return; }
     if (tiny) {
       if (this.draftWaiting) { this.draft = null; this.draw(); return; } // second click on same spot: cancel
       this.draftOpen = true; this.draftWaiting = true; return;
@@ -998,8 +1089,25 @@ export class Viewport {
       if (d.kind === 'cobb') { this.draftOpen = false; this.draw(); return; }
       d.pts.push(d.pts[d.pts.length - 1]); this.draftOpen = true; this.draw(); return;
     }
+    if (d.kind === 'calibrate') { this.finishCalibrate(d, x, y); return; }
     this.draft = null;
     annotations.add(d);
+  }
+  private finishCalibrate(d: Ann, x: number, y: number) {
+    const im = this.img!;
+    const q0 = d.pts[0], q1 = d.pts[1];
+    const cur = Math.hypot((q1[0] - q0[0]) * im.sx, (q1[1] - q0[1]) * im.sy);
+    this.draw();
+    this.ontext(this, x / this.dpr, y / this.dpr, (t) => {
+      this.draft = null;
+      const k = parseFloat(t.replace(',', '.'));
+      if (isFinite(k) && k > 0 && cur > 0) {
+        const s = im.series.uid;
+        calibration.set(s, (calibration.get(s) ?? 1) * (k / cur));
+        this.offKey = ''; this.render();
+        this.oncalibrated(this);
+      } else this.draw();
+    }, { placeholder: 'Known length in mm', number: true });
   }
   cancelDraft() { if (this.draft) { this.draft = null; this.draftOpen = false; this.draftWaiting = false; this.draw(); } }
 
@@ -1128,7 +1236,14 @@ function volCorner(vol: any, i: number, j: number, k: number): V3 {
 }
 
 function el(tag: string, cls: string) { const e = document.createElement(tag); if (cls) e.className = cls; return e; }
-const isAnnTool = (t: string): t is AnnKind => ['length', 'angle', 'cobb', 'ellipse', 'rect', 'probe', 'arrow', 'text'].includes(t);
+const isAnnTool = (t: string): t is AnnKind => ['length', 'angle', 'cobb', 'ellipse', 'rect', 'probe', 'arrow', 'text', 'freehand', 'calibrate'].includes(t);
+function inPoly(x: number, y: number, P: [number, number][]) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    if ((P[i][1] > y) !== (P[j][1] > y) && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1] || 1e-9) + P[i][0]) c = !c;
+  }
+  return c;
+}
 const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
 function round(v: number) { return Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v).toString() : v.toFixed(1); }
 function segDist(x: number, y: number, a: [number, number], b: [number, number]) {

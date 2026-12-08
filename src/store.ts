@@ -8,7 +8,7 @@ export interface SavedStudy {
   savedAt: number;
 }
 
-const DB = 'lightbox-library', VER = 1;
+const DB = 'lightbox-library', VER = 2;
 let dbP: Promise<IDBDatabase | null> | null = null;
 
 function open(): Promise<IDBDatabase | null> {
@@ -21,6 +21,7 @@ function open(): Promise<IDBDatabase | null> {
         const d = r.result;
         if (!d.objectStoreNames.contains('studies')) d.createObjectStore('studies', { keyPath: 'uid' });
         if (!d.objectStoreNames.contains('files')) d.createObjectStore('files', { autoIncrement: true }).createIndex('study', 'study');
+        if (!d.objectStoreNames.contains('keys')) d.createObjectStore('keys', { keyPath: 'id' });
       };
       r.onsuccess = () => res(r.result);
       r.onerror = () => res(null);
@@ -77,4 +78,24 @@ export async function deleteSaved(uid: string) {
 
 export async function usage(): Promise<{ used: number; quota: number } | null> {
   try { const e = await navigator.storage?.estimate?.(); return e ? { used: e.usage ?? 0, quota: e.quota ?? 0 } : null; } catch { return null; }
+}
+
+// ---------- key images ----------
+export interface KeyImage {
+  id: string; study: string; series: string; imgId: string; index: number;
+  ww: number; wc: number; invert: boolean; cmap: string;
+  caption: string; label: string; created: number;
+  png: Blob;
+}
+export async function listKeys(): Promise<KeyImage[]> {
+  const d = await open(); if (!d) return [];
+  try { return ((await req(d.transaction('keys').objectStore('keys').getAll())) as KeyImage[]).sort((a, b) => a.created - b.created); } catch { return []; }
+}
+export async function putKey(k: KeyImage) {
+  const d = await open(); if (!d) return false;
+  const t = d.transaction('keys', 'readwrite'); t.objectStore('keys').put(k); await done(t); return true;
+}
+export async function deleteKey(id: string) {
+  const d = await open(); if (!d) return;
+  const t = d.transaction('keys', 'readwrite'); t.objectStore('keys').delete(id); await done(t);
 }

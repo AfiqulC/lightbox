@@ -2,7 +2,7 @@
 // so they appear on any view (stack or MPR) cutting through the same place.
 import { V3 } from './math';
 
-export type AnnKind = 'length' | 'angle' | 'cobb' | 'ellipse' | 'rect' | 'probe' | 'arrow' | 'text';
+export type AnnKind = 'length' | 'angle' | 'cobb' | 'ellipse' | 'rect' | 'probe' | 'arrow' | 'text' | 'freehand' | 'calibrate';
 export interface Ann {
   id: string;
   kind: AnnKind;
@@ -34,8 +34,8 @@ export const newId = () => `a${Date.now().toString(36)}${(n++).toString(36)}`;
 
 export const KIND_LABEL: Record<AnnKind, string> = {
   length: 'Length', angle: 'Angle', cobb: 'Cobb angle', ellipse: 'Ellipse ROI', rect: 'Rectangle ROI',
-  probe: 'Probe', arrow: 'Arrow', text: 'Text',
+  probe: 'Point value', arrow: 'Arrow', text: 'Text', freehand: 'Freehand ROI', calibrate: 'Calibration',
 };
 export const POINTS_NEEDED: Record<AnnKind, number> = {
-  length: 2, angle: 3, cobb: 4, ellipse: 2, rect: 2, probe: 1, arrow: 2, text: 1,
+  length: 2, angle: 3, cobb: 4, ellipse: 2, rect: 2, probe: 1, arrow: 2, text: 1, freehand: 3, calibrate: 2,
 };

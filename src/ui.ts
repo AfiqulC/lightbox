@@ -109,5 +109,7 @@ export function showToast(msg: string, kind?: 'ok' | 'err') {
 
 export const isTyping = (e: Event) => {
   const t = e.target as HTMLElement;
-  return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+  if (!t) return false;
+  if (t.tagName === 'INPUT') return !/^(file|checkbox|radio|button|submit|range|color)$/i.test((t as HTMLInputElement).type);
+  return t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
 };

@@ -20,8 +20,9 @@
   <aside id="side">
     <div class="tabs" role="tablist">
       <button role="tab" class="tab on" data-tab="studies">Studies</button>
-      <button role="tab" class="tab" data-tab="measures">Measurements</button>
-      <button role="tab" class="tab" data-tab="notes">Notes</button>
+      <button role="tab" class="tab" data-tab="measures">Measures</button>
+      <button role="tab" class="tab" data-tab="keys">Keys <span class="badge" id="keys-n" hidden></span></button>
+      <button role="tab" class="tab" data-tab="notes">Report</button>
     </div>
     <div class="pane on" id="pane-studies">
       <div class="open-row">
@@ -36,10 +37,15 @@
       <div id="saved"></div>
     </div>
     <div class="pane" id="pane-measures"><div class="pane-h"><span id="m-count" class="muted small"></span><button class="btn sm" id="m-copy" type="button">Copy</button><button class="btn sm" id="m-csv" type="button">Save CSV</button></div><div id="measures"></div></div>
+    <div class="pane" id="pane-keys">
+      <div class="pane-h"><span class="muted small" id="keys-info"></span><button class="btn sm" id="keys-show" type="button">Slideshow</button><button class="btn sm" id="keys-zip" type="button">Save ZIP</button></div>
+      <div id="keys"></div>
+    </div>
     <div class="pane" id="pane-notes">
-      <p class="muted small" id="notes-for">Notes are saved in this browser for the active study.</p>
-      <textarea id="notes" placeholder="Teaching points, findings, questions…"></textarea>
-      <button class="btn" id="notes-save">Save notes as text</button>
+      <p class="muted small" id="notes-for">Report and notes are saved in this browser for the active study.</p>
+      <div class="report-row"><select id="tpl" class="sel" aria-label="Report template"><option value="">Insert template…</option></select><button class="btn sm" id="ins-meas" type="button">Add measurements</button></div>
+      <textarea id="notes" placeholder="Findings, impression, teaching points…"></textarea>
+      <div class="report-row"><button class="btn sm" id="notes-copy" type="button">Copy</button><button class="btn sm" id="notes-save" type="button">Save as text</button></div>
     </div>
     <footer class="side-foot">
       <p>Files stay on this computer. Nothing is uploaded.</p>
