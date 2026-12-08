@@ -45,7 +45,7 @@ export function tagDialog(inst: Instance) {
       lines.push(`${ind}${tagStr(tag)} ${e.vr} ${nm}: ${v}`);
       const tr = h('tr', { class: e.items ? 'sq' : '' },
         h('td', { class: 't', style: { paddingLeft: `${8 + depth * 16}px` } }, tagStr(tag)),
-        h('td', {}, nm), h('td', { class: 'vr' }, e.vr), h('td', { class: 'v' }, v));
+        h('td', {}, nm), h('td', { class: 'tvr' }, e.vr), h('td', { class: 'v' }, v));
       tr.dataset.s = `${tagStr(tag)} ${nm} ${v}`.toLowerCase();
       tbody.appendChild(tr);
       if (e.items) e.items.forEach((it, i) => {

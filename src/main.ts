@@ -185,11 +185,7 @@ const TOOLS: (TB | '|' | '>')[] = [
   { id: 'zoom', label: 'Zoom', icon: 'zoom', tip: 'Zoom', key: 'Z', tool: 'zoom' },
   { id: 'magnify', label: 'Loupe', icon: 'magnify', tip: 'Magnifying glass', key: 'M', tool: 'magnify' },
   '|',
-  { id: 'length', label: 'Length', icon: 'length', tip: 'Measure length', key: 'L', tool: 'length' },
-  { id: 'angle', label: 'Angle', icon: 'angle', tip: 'Measure angle', key: 'A', tool: 'angle' },
-  { id: 'ellipse', label: 'Ellipse', icon: 'ellipse', tip: 'Oval region: area, mean, SD, HU', key: 'E', tool: 'ellipse' },
-  { id: 'rect', label: 'Rectangle', icon: 'rect', tip: 'Rectangle region', key: 'R', tool: 'rect' },
-  { id: 'more', label: 'More', icon: 'probe', tip: 'Cobb angle, point value, arrow, text', run: (b) => moreMenu(b), caret: true },
+  { id: 'measure', label: 'Measure', icon: 'length', tip: 'Measure and draw: length, angle, ellipse, rectangle, freehand, arrow, text, lesion volume', run: (b) => measureMenu(b), caret: true },
   { id: 'crosshair', label: 'Crosshair', icon: 'crosshair', tip: 'Crosshair: link a point across views; rotate MPR planes', key: 'X', tool: 'crosshair' },
   '|',
   { id: 'presets', label: 'Window', icon: 'presets', tip: 'Window presets: lung, bone, brain, soft tissue and more', key: '1–8', run: (b) => presetsMenu(b), caret: true },
@@ -197,9 +193,7 @@ const TOOLS: (TB | '|' | '>')[] = [
   { id: 'q-2', label: 'Lung', icon: '', tip: 'Lung window  W 1500 L −600', key: '2', run: () => applyPreset('2') },
   { id: 'q-3', label: 'Bone', icon: '', tip: 'Bone window  W 1800 L 400', key: '3', run: () => applyPreset('3') },
   { id: 'q-4', label: 'Brain', icon: '', tip: 'Brain window  W 80 L 40', key: '4', run: () => applyPreset('4') },
-  { id: 'cmap', label: 'Colour', icon: 'palette', tip: 'Colour map: grey, hot iron, PET, rainbow', run: (b) => cmapMenu(b), caret: true },
-  { id: 'invert', label: 'Invert', icon: 'invert', tip: 'Invert greyscale', key: 'I', run: () => withVp((v) => { v.invert = !v.invert; v.draw(); }) },
-  { id: 'orient', label: 'Orient', icon: 'rotate', tip: 'Rotate and flip', run: (b) => orientMenu(b), caret: true },
+  { id: 'image', label: 'Image', icon: 'palette', tip: 'Colour map, invert, rotate and flip', run: (b) => imageMenu(b), caret: true },
   { id: 'reset', label: 'Reset', icon: 'reset', tip: 'Reset view', key: 'F', run: () => withVp((v) => v.resetView()) },
   { id: 'cine', label: 'Cine', icon: 'play', tip: 'Play / stop cine', key: 'Space', run: () => toggleCine() },
   '|',
@@ -266,17 +260,20 @@ function updateToolbar() {
   for (const t of TOOLS) if (typeof t === 'object' && t.tool) { const b = tbButtons.get(t.id)!; const on = app.tool === t.tool; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   tbButtons.get('mpr')!.classList.toggle('on', !!app.mpr);
   tbButtons.get('sync')!.classList.toggle('on', app.syncScroll);
-  const mt = MORE.find((t) => t.tool === app.tool);
-  const mb = tbButtons.get('more')!;
+  const mt = MEASURE.find((t) => t.tool === app.tool);
+  if (mt) lastMeasure = mt.tool;
+  const shown = MEASURE.find((t) => t.tool === lastMeasure)!;
+  const mb = tbButtons.get('measure')!;
   mb.classList.toggle('on', !!mt);
-  mb.innerHTML = icon(mt?.icon ?? 'probe') + `<span>${mt ? mt.label.split(' ')[0] : 'More'}</span>`;
+  mb.setAttribute('aria-pressed', String(!!mt));
+  mb.innerHTML = icon(shown.icon) + `<span>${mt ? mt.label.split(' ')[0] : 'Measure'}</span>`;
   const v = activeVp();
   const cine = tbButtons.get('cine')!;
   cine.classList.toggle('on', !!v?.cineTimer);
   cine.innerHTML = icon(v?.cineTimer ? 'pause' : 'play') + '<span>Cine</span>';
   slabEl.hidden = !app.mpr;
   const has = !!v && (v.mode === 'stack' || v.mode === 'mpr');
-  for (const id of ['presets', 'invert', 'orient', 'reset', 'cmap']) tbButtons.get(id)!.toggleAttribute('disabled', !has);
+  for (const id of ['presets', 'image', 'reset']) tbButtons.get(id)!.toggleAttribute('disabled', !has);
   updateWLLabel();
   tbButtons.get('cine')!.toggleAttribute('disabled', !(v?.mode === 'stack' && v.count > 1));
   const canVol = !!v?.series && v.series.kind === 'image' && !canBuildVolume(v.series);
@@ -300,14 +297,36 @@ function toggleLink() {
   updateToolbar(); updateStatus();
 }
 
-const MORE: { tool: Tool; label: string; icon: string; key?: string }[] = [
-  { tool: 'cobb', label: 'Cobb angle', icon: 'cobb', key: 'C' }, { tool: 'probe', label: 'Point value', icon: 'probe', key: 'V' },
-  { tool: 'freehand', label: 'Freehand ROI', icon: 'freehand', key: 'D' }, { tool: 'arrow', label: 'Arrow', icon: 'arrow' }, { tool: 'text', label: 'Text label', icon: 'text' },
-  { tool: 'calibrate', label: 'Calibrate ruler (X-ray)', icon: 'calibrate' },
-  { tool: 'grow', label: 'Lesion volume (3D, click inside)', icon: 'vr', key: 'Q' },
+const MEASURE: { tool: Tool; label: string; icon: string; key?: string; group: string }[] = [
+  { group: 'Measure', tool: 'length', label: 'Length', icon: 'length', key: 'L' },
+  { group: 'Measure', tool: 'angle', label: 'Angle', icon: 'angle', key: 'A' },
+  { group: 'Measure', tool: 'cobb', label: 'Cobb angle', icon: 'cobb', key: 'C' },
+  { group: 'Measure', tool: 'probe', label: 'Point value', icon: 'probe', key: 'V' },
+  { group: 'Regions', tool: 'ellipse', label: 'Ellipse', icon: 'ellipse', key: 'E' },
+  { group: 'Regions', tool: 'rect', label: 'Rectangle', icon: 'rect', key: 'R' },
+  { group: 'Regions', tool: 'freehand', label: 'Freehand', icon: 'freehand', key: 'D' },
+  { group: 'Regions', tool: 'grow', label: 'Lesion volume (3D, click inside)', icon: 'vr', key: 'Q' },
+  { group: 'Annotate', tool: 'arrow', label: 'Arrow', icon: 'arrow' },
+  { group: 'Annotate', tool: 'text', label: 'Text label', icon: 'text' },
+  { group: 'Annotate', tool: 'calibrate', label: 'Calibrate ruler (X-ray)', icon: 'calibrate' },
 ];
-function moreMenu(b: HTMLElement) {
-  menu(b, (m) => { for (const t of MORE) m.append(menuItem(t.label, () => setTool(t.tool), { key: t.key, on: app.tool === t.tool, icon: icon(t.icon) })); });
+let lastMeasure: Tool = 'length';
+function measureMenu(b: HTMLElement) {
+  menu(b, (m) => {
+    let g = '';
+    for (const t of MEASURE) {
+      if (t.group !== g) { g = t.group; m.append(menuHead(g)); }
+      m.append(menuItem(t.label, () => setTool(t.tool), { key: t.key, on: app.tool === t.tool, icon: icon(t.icon) }));
+    }
+  });
+}
+function imageMenu(b: HTMLElement) {
+  const v = activeVp();
+  menu(b, (m) => {
+    m.append(menuHead('Colour map'));
+    for (const n of Object.keys(CMAPS)) m.append(menuItem(n, () => setCmap(n), { on: (v?.cmap ?? 'Grey') === n, icon: swatch(n) }));
+    m.append(menuHead('Image'), menuItem('Invert greyscale', () => withVp((x) => { x.invert = !x.invert; x.draw(); }), { key: 'I', on: !!v?.invert, icon: icon('invert') }), ...orientItems());
+  });
 }
 const orientItems = () => [
   menuItem('Rotate right', () => withVp((v) => { v.rot = (v.rot + 90) % 360; v.draw(); }), { key: ']', icon: icon('rotate') }),
@@ -316,18 +335,10 @@ const orientItems = () => [
   menuItem('Flip vertical', () => withVp((v) => { v.flipV = !v.flipV; v.draw(); }), { key: 'J', icon: icon('flipV') }),
 ];
 function setCmap(name: string) { withVp((v) => { v.cmap = name; v.draw(); }); }
-function cmapMenu(b: HTMLElement) {
-  const v = activeVp();
-  menu(b, (m) => {
-    m.append(menuHead('Colour map'));
-    for (const n of Object.keys(CMAPS)) m.append(menuItem(n, () => setCmap(n), { on: v?.cmap === n, icon: swatch(n) }));
-  });
-}
 function swatch(n: string) {
   const st = CMAPS[n] ?? [[0, 0, 0, 0], [1, 1, 1, 1]];
   return `<span class="sw" style="background:linear-gradient(90deg,${st.map((s) => `rgb(${s[1] * 255},${s[2] * 255},${s[3] * 255}) ${s[0] * 100}%`).join(',')})"></span>`;
 }
-function orientMenu(b: HTMLElement) { menu(b, (m) => m.append(...orientItems())); }
 
 const isCT = (v?: Viewport | null) => v?.series?.modality === 'CT' && !!v.img && !v.img.color;
 let wlLabel = '';
@@ -441,9 +452,9 @@ function layoutMenu(b: HTMLElement) {
       const btn = h('button', { 'aria-label': `${r} by ${c}`, 'data-tip': `${r} × ${c}`, class: r === rows && c === cols && !app.mpr ? 'cur' : '', style: { gridTemplateColumns: `repeat(${c},1fr)`, gridTemplateRows: `repeat(${r},1fr)` } });
       for (let i = 0; i < r * c; i++) btn.appendChild(h('i'));
       btn.onclick = () => { closeMenu(); exitMprIfNeeded(); saved = null; setLayout(r, c); fillEmpty(); };
-      pick.appendChild(btn);
+      pick.appendChild(h('div', { class: 'lp' }, btn, h('small', {}, r * c === 1 ? 'Single' : `${r} × ${c}`)));
     }
-    m.append(menuHead('Viewports'), pick, h('hr'),
+    m.append(menuHead('Viewports (rows × columns)'), pick, h('hr'),
       menuItem('Show whole study', () => { const st = activeVp()?.series?.study; if (st) showStudy(st.series); }),
       menuItem('Show whole study (default layout)', () => { const st = activeVp()?.series?.study; if (st) showStudy(st.series, false); }),
       menuItem('Save layout for this kind of study…', () => saveProtocolDialog(), { icon: icon('star') }),
@@ -1743,10 +1754,11 @@ interface Cmd { label: string; hint?: string; key?: string; run: () => void }
 function commands(): Cmd[] {
   const out: Cmd[] = [];
   for (const t of TOOLS) if (typeof t === 'object' && !t.id.startsWith('q-')) out.push({ label: t.label === 'Window' ? 'Window presets' : t.label, hint: t.tip, key: t.key, run: () => (t.tool ? setTool(t.tool) : t.run?.(tbButtons.get(t.id)!)) });
-  for (const t of MORE) out.push({ label: t.label, hint: 'Measurement tool', key: t.key, run: () => setTool(t.tool) });
+  for (const t of MEASURE) out.push({ label: t.label, hint: 'Measurement tool', key: t.key, run: () => setTool(t.tool) });
   for (const p of PRESETS) out.push({ label: `${p.name} window`, hint: `W ${p.ww} L ${p.wc} · ${p.group}`, key: p.key, run: () => setPreset(p) });
   out.push({ label: 'Auto contrast', key: '9', run: () => autoContrast() }, { label: 'Type a window…', run: () => customWL() });
   for (const n of Object.keys(CMAPS)) out.push({ label: `Colour map: ${n}`, run: () => setCmap(n) });
+  out.push({ label: 'Invert greyscale', key: 'I', run: () => withVp((v) => { v.invert = !v.invert; v.draw(); }) });
   for (const [r, c] of [[1, 1], [1, 2], [2, 1], [2, 2], [1, 3], [2, 3], [3, 3]]) out.push({ label: `Layout ${r} × ${c}`, run: () => { exitMprIfNeeded(); saved = null; setLayout(r, c); fillEmpty(); } });
   out.push(
     { label: 'Open files…', key: 'Ctrl+O', run: () => ($('in-files') as HTMLInputElement).click() },
