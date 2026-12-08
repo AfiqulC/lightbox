@@ -69,18 +69,28 @@ export class VRView {
   preset: VRPreset;
   private P2T!: number[]; private orgT!: V3; private half = 100; private texel: V3 = [0, 0, 0];
   private raf = 0; private lowRes = false; private idle = 0;
-  private sel = document.createElement('select');
+  private sel = document.createElement('div');
 
   constructor(public vol: Volume) {
     this.el.className = 'vr';
     this.el.appendChild(this.canvas);
     const ct = vol.series.modality === 'CT';
     this.preset = VR_PRESETS.find((p) => p.ct === ct) ?? VR_PRESETS[0];
-    this.sel.className = 'vr-preset';
+    this.sel.className = 'vr-presets';
+    this.sel.setAttribute('role', 'radiogroup');
     this.sel.setAttribute('aria-label', '3D preset');
-    for (const p of VR_PRESETS.filter((p) => p.ct === ct || p.mip)) { const o = document.createElement('option'); o.value = p.name; o.textContent = p.name; this.sel.appendChild(o); }
-    this.sel.value = this.preset.name;
-    this.sel.onchange = () => { this.preset = VR_PRESETS.find((p) => p.name === this.sel.value)!; this.shift = 0; this.uploadTF(); this.request(); };
+    for (const p of VR_PRESETS.filter((p) => p.ct === ct || p.mip)) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = p.name; b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(p === this.preset)); if (p === this.preset) b.classList.add('on');
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+      b.onclick = (e) => {
+        e.stopPropagation();
+        this.preset = p; this.shift = 0; this.uploadTF(); this.request();
+        for (const o of this.sel.children) { const on = o === b; o.classList.toggle('on', on); o.setAttribute('aria-checked', String(on)); }
+      };
+      this.sel.appendChild(b);
+    }
     this.el.appendChild(this.sel);
     this.gl = this.canvas.getContext('webgl2', { preserveDrawingBuffer: true });
     if (!this.gl) {

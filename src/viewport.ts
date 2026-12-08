@@ -3,7 +3,7 @@
 import { Image, Series, getFrame, isDecoded, cacheEvents } from './model';
 import { V3, add, cross, dot, len, madd, mul, norm, orientLabel, rotate, sub } from './math';
 import { app, Tool, matchPreset } from './state';
-import { resample, volumeCenter, toVoxel } from './volume';
+import { resample, volumeCenter, toVoxel, Volume } from './volume';
 import { Ann, AnnKind, POINTS_NEEDED, annotations, newId } from './annotations';
 import { T } from './dicom/dict';
 
@@ -70,6 +70,9 @@ export class Viewport {
   index = 0;
   axis: 0 | 1 | 2 = 0;
   img?: DisplayImage;
+  /** PET (or any second volume) blended over this image in colour. */
+  fusion: { vol: Volume; alpha: number; max: number } | null = null;
+  private fus = document.createElement('canvas'); private fusKey = '';
   ww = 400; wc = 40; wlSet = false;
   cmap = 'Grey';
   zoom = 1; panX = 0; panY = 0; rot = 0; flipH = false; flipV = false; invert = false;
@@ -229,6 +232,7 @@ export class Viewport {
   // ---------- content ----------
   setSeries(s: Series, index?: number) {
     this.clearExtra();
+    if (this.fusion && this.fusion.vol.series.frameOfRef !== s.frameOfRef) this.fusion = null;
     this.mode = s.kind === 'image' ? 'stack' : 'doc';
     this.series = s; this.cmap = 'Grey';
     this.index = index ?? Math.floor((s.images.length - 1) / 2);
@@ -272,7 +276,20 @@ export class Viewport {
 
   resetView(rerender = true) {
     this.zoom = 1; this.panX = 0; this.panY = 0; this.rot = 0; this.flipH = false; this.flipV = false; this.invert = false;
+    this.autoFlip();
     if (rerender) { this.wlSet = false; this.offKey = ''; this.render(); }
+  }
+
+  /** Show stacks the radiological way (patient's left on screen right, anterior/head up) even when stored otherwise. */
+  private autoFlip() {
+    const g = this.mode === 'stack' ? this.series?.images[0]?.geo : undefined;
+    if (!g) return;
+    const { row, col, normal: n } = g;
+    const ax = Math.abs(n[2]) > 0.7, cor = Math.abs(n[1]) > 0.7, sag = Math.abs(n[0]) > 0.7;
+    if ((ax || cor) && row[0] < -0.5) this.flipH = true;
+    if (sag && row[1] < -0.5) this.flipH = true;
+    if (ax && col[1] < -0.5) this.flipV = true;
+    if ((cor || sag) && col[2] > 0.5) this.flipV = true;
   }
 
   resize() {
@@ -303,13 +320,23 @@ export class Viewport {
         const sp: [number, number] = cal ? [(im.spacing?.[0] ?? 1) * cal, (im.spacing?.[1] ?? 1) * cal] : im.spacing ?? [1, 1];
         let min = 0, max = 255;
         if (!f.color) { const a = f.min * im.slope + im.intercept, b = f.max * im.slope + im.intercept; min = Math.min(a, b); max = Math.max(a, b); }
+        // a stored window that is just the full bit range (common on X-rays) looks flat: use the pixel spread instead
+        let iwc = im.wc, iww = im.ww;
+        const fullRange = iww != null && iwc != null && iww >= 1024 && (iww & (iww - 1)) === 0 && Math.abs(iwc * 2 - iww) <= 2;
+        if (!f.color && (fullRange || (iww == null && ['CR', 'DX', 'MG', 'RF', 'XA'].includes(s.modality)))) {
+          const n = f.w * f.h, step = Math.max(1, Math.floor(n / 50000)), vals: number[] = [];
+          for (let i = 0; i < n; i += step) vals.push(f.data[i] * im.slope + im.intercept);
+          vals.sort((a, b) => a - b);
+          const lo = vals[Math.floor(vals.length * 0.02)], hi = vals[Math.floor(vals.length * 0.995)];
+          if (hi > lo) { iww = hi - lo; iwc = (hi + lo) / 2; }
+        }
         this.img = {
           key: im.id, w: f.w, h: f.h, color: f.color, data: f.data, slope: im.slope, intercept: im.intercept,
           min, max, sx: sp[0], sy: sp[1], calibrated: !!im.spacing || !!cal,
           spacingNote: cal ? ' (cal.)' : !im.spacing ? 'px' : im.spacingIsCalibrated ? '' : ' (detector)',
           geo: geo ? { origin: geo.origin, u: geo.row, v: geo.col, n: geo.normal } : undefined,
           fr: s.frameOfRef, tol: Math.max(0.5, (im.thickness ?? 1) / 2), mono1: im.mono1,
-          wc: f.color ? 127.5 : im.wc ?? (min + max) / 2, ww: f.color ? 255 : im.ww ?? Math.max(1, max - min), series: s, imgKey: im.id, image: im,
+          wc: f.color ? 127.5 : iwc ?? (min + max) / 2, ww: f.color ? 255 : iww ?? Math.max(1, max - min), series: s, imgKey: im.id, image: im,
         };
         this.error = '';
         this.prefetch();
@@ -507,12 +534,53 @@ export class Viewport {
     g.imageSmoothingEnabled = app.smooth;
     g.imageSmoothingQuality = 'high';
     g.drawImage(this.off, 0, 0);
+    if (this.fusion) this.drawFusion(M);
     g.setTransform(1, 0, 0, 1, 0, 0);
     this.drawRefLines();
     this.drawAnnotations();
     this.drawScale();
     this.drawColorBar();
     if (this.loupe) this.drawLoupe();
+  }
+
+  private drawFusion(M: DOMMatrix) {
+    const im = this.img!, F = this.fusion!;
+    if (!im.geo || im.color) return;
+    const step = Math.max(1, Math.ceil(Math.max(im.w, im.h) / 320));
+    const W = Math.ceil(im.w / step), H = Math.ceil(im.h / step);
+    const key = `${im.key}|${F.vol.series.uid}|${F.alpha}|${F.max}|${step}`;
+    if (key !== this.fusKey) {
+      this.fusKey = key;
+      if (this.fus.width !== W || this.fus.height !== H) { this.fus.width = W; this.fus.height = H; }
+      const fg = this.fus.getContext('2d')!;
+      const id = fg.createImageData(W, H), out = new Uint32Array(id.data.buffer);
+      const vol = F.vol, [nx, ny, nz] = vol.dims, d = vol.data, pl = nx * ny;
+      const lut = cmapLut('Hot iron')!;
+      const { origin, u, v } = im.geo;
+      for (let j = 0; j < H; j++) {
+        for (let i = 0; i < W; i++) {
+          const X = (i + 0.5) * step - 0.5, Y = (j + 0.5) * step - 0.5;
+          const p: V3 = [origin[0] + u[0] * X * im.sx + v[0] * Y * im.sy, origin[1] + u[1] * X * im.sx + v[1] * Y * im.sy, origin[2] + u[2] * X * im.sx + v[2] * Y * im.sy];
+          const [x, y, z] = toVoxel(vol, p);
+          if (x < 0 || y < 0 || z < 0 || x > nx - 1 || y > ny - 1 || z > nz - 1) continue;
+          const x0 = Math.min(nx - 2, x | 0), y0 = Math.min(ny - 2, y | 0), z0 = Math.min(Math.max(0, nz - 2), z | 0);
+          const fx = x - x0, fy = y - y0, fz = nz > 1 ? z - z0 : 0, o = z0 * pl + y0 * nx + x0, o2 = nz > 1 ? pl : 0;
+          const a = d[o] * (1 - fx) + d[o + 1] * fx, b = d[o + nx] * (1 - fx) + d[o + nx + 1] * fx;
+          const c = d[o + o2] * (1 - fx) + d[o + o2 + 1] * fx, e = d[o + o2 + nx] * (1 - fx) + d[o + o2 + nx + 1] * fx;
+          const val = ((a * (1 - fy) + b * fy) * (1 - fz) + (c * (1 - fy) + e * fy) * fz);
+          const t = val / F.max;
+          if (t <= 0.04) continue;
+          const col = lut[Math.min(255, (t * 255) | 0)] & 0xffffff;
+          const al = Math.round(255 * F.alpha * Math.min(1, t * 2.5));
+          out[j * W + i] = (al << 24 >>> 0) | col;
+        }
+      }
+      fg.putImageData(id, 0, 0);
+    }
+    const g = this.g;
+    g.setTransform(M.scale(step, step));
+    g.imageSmoothingEnabled = true;
+    g.drawImage(this.fus, 0, 0);
   }
 
   private drawLoupe() {
@@ -695,7 +763,7 @@ export class Viewport {
   measure(a: Ann): string[] {
     const im = this.img!;
     const unitMm = im.calibrated;
-    const u = im.series.modality === 'CT' ? ' HU' : '';
+    const u = (im.image ?? im.series.images[0])?.units ? ' ' + (im.image ?? im.series.images[0])!.units : im.series.modality === 'CT' ? ' HU' : '';
     const dist = (p: V3, q: V3) => {
       if (a.imgKey) { const dx = (q[0] - p[0]) * im.sx, dy = (q[1] - p[1]) * im.sy; return Math.hypot(dx, dy); }
       return len(sub(q, p));
@@ -816,8 +884,9 @@ export class Viewport {
     if (this.hover && im) {
       const [x, y] = this.hover;
       const v = this.valueAt(x, y);
-      if (v != null) lines.push(`(${Math.floor(x)}, ${Math.floor(y)}) ${typeof v === 'number' ? round(v) + (s.modality === 'CT' ? ' HU' : '') : v}`);
+      if (v != null) lines.push(`(${Math.floor(x)}, ${Math.floor(y)}) ${typeof v === 'number' ? round(v) + ((this.img?.image ?? s.images[0])?.units ? ' ' + (this.img?.image ?? s.images[0])!.units : s.modality === 'CT' ? ' HU' : '') : v}`);
     }
+    if (this.fusion) lines.push(`Fused: ${this.fusion.vol.series.modality} 0–${this.fusion.max}${(this.fusion.vol.series.images[0]?.units === 'SUV') ? ' SUV' : ''} · ${Math.round(this.fusion.alpha * 100)}%`);
     if (this.cineTimer) lines.push(`Cine ${this.fps} fps`);
     C.bl.textContent = lines.join('\n');
     const pre = im && !im.color && s.modality === 'CT' ? matchPreset(this.ww, this.wc)?.name : '';
@@ -903,7 +972,8 @@ export class Viewport {
       const [x, y] = pos(e);
       let kind: string = app.tool;
       if (e.button === 1 || (e.button === 0 && e.shiftKey)) kind = 'pan';
-      else if (e.button === 2 || (e.button === 0 && (e.ctrlKey || e.metaKey))) kind = 'zoom';
+      else if (e.button === 2) kind = app.tool === 'wl' ? 'zoom' : 'wl';
+      else if (e.button === 0 && (e.ctrlKey || e.metaKey)) kind = 'zoom';
       drag = { kind, x, y, ww: this.ww, wc: this.wc, zoom: this.zoom, panX: this.panX, panY: this.panY, acc: 0, ctx: e.button === 2 || (e.button === 0 && e.ctrlKey && !e.metaKey), moved: 0 };
       if (drag.ctx) return;
       if (isAnnTool(kind)) this.annDown(drag, x, y, kind as AnnKind);

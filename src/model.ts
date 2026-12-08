@@ -39,6 +39,7 @@ export interface Image {
   location?: number;
   color: boolean;
   mono1: boolean;
+  units?: string; // 'HU', 'SUV'…
 }
 
 export interface Series {
@@ -168,6 +169,13 @@ export function makeImage(inst: Instance, frame: number): Image {
   if (!isFinite(slope) || slope === 0) slope = 1;
   if (!isFinite(intercept)) intercept = 0;
   const spacing: [number, number] | undefined = ps.length >= 2 ? [ps[1], ps[0]] : undefined;
+  let units: string | undefined = ds.str(T.Modality) === 'CT' ? 'HU' : undefined;
+  const suv = suvFactor(ds);
+  if (suv) {
+    slope *= suv; intercept *= suv; units = 'SUV';
+    if (isFinite(wc) && isFinite(ww)) { wc *= suv; ww *= suv; }
+    if (!(ww > 0) || !isFinite(ww) || ww > 50) { ww = 7; wc = 3.5; }
+  }
   let geo: Geometry | undefined;
   if (ipp.length === 3 && iop.length === 6 && spacing) {
     const row: V3 = norm([iop[0], iop[1], iop[2]]);
@@ -181,8 +189,27 @@ export function makeImage(inst: Instance, frame: number): Image {
     wc: isFinite(wc) ? wc : undefined, ww: isFinite(ww) && ww > 0 ? ww : undefined,
     thickness: isFinite(thick) ? thick : undefined,
     location: ds.has(T.SliceLocation) ? ds.num(T.SliceLocation) : undefined,
-    color: info.spp > 1 || info.photometric === 'PALETTE COLOR', mono1: info.photometric === 'MONOCHROME1',
+    color: info.spp > 1 || info.photometric === 'PALETTE COLOR', mono1: info.photometric === 'MONOCHROME1', units,
   };
+}
+
+const secs = (t: string) => { const m = /^(\d{2})(\d{2})?(\d{2})?(\.\d+)?/.exec(t.trim()); return m ? +m[1] * 3600 + +(m[2] ?? 0) * 60 + +(m[3] ?? 0) + +(m[4] ?? 0) : NaN; };
+/** Body-weight SUV factor for PET in Bq/ml, or 0 when the header lacks what is needed. */
+export function suvFactor(ds: DataSet): number {
+  if (ds.str(T.Modality) !== 'PT' || ds.str(0x00541001).toUpperCase() !== 'BQML') return 0;
+  const kg = ds.num(0x00101030);
+  const rp = ds.seq(0x00540016)[0];
+  if (!rp || !(kg > 0)) return 0;
+  const dose = rp.num(0x00181074), half = rp.num(0x00181075);
+  if (!(dose > 0) || !(half > 0)) return 0;
+  let decayed = dose;
+  const dc = ds.str(0x00541102).toUpperCase();
+  if (dc === 'START' || dc === '') {
+    const t0 = secs(rp.str(0x00181078).slice(8) || rp.str(0x00181072)), t1 = secs(ds.str(0x00080031) || ds.str(0x00080032));
+    if (isFinite(t0) && isFinite(t1)) { let dt = t1 - t0; if (dt < 0) dt += 86400; decayed = dose * Math.pow(2, -dt / half); }
+  }
+  const f = (kg * 1000) / decayed;
+  return isFinite(f) && f > 0 ? f : 0;
 }
 
 export function sortImages(s: Series) {

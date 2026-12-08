@@ -9,6 +9,8 @@ import { icon } from './icons';
 import { h, menu, menuAt, menuHead, menuItem, closeMenu, showToast, isTyping, dialog, initTips } from './ui';
 import { annotations, KIND_LABEL } from './annotations';
 import { tagDialog, anonDialog, exportDialog, helpDialog, fmtBytes } from './dialogs';
+import { V3, dot, sub } from './math';
+import { CASES, TeachingCase } from './cases';
 import { buildVolume, canBuildVolume, volumeCenter, Volume } from './volume';
 import { saveFile, setToast, desktopInstall } from './platform';
 import { VRView } from './vr';
@@ -79,15 +81,19 @@ function makeViewport() {
     saveCal(); annotations.emit(); redrawAll();
     showToast('Calibrated. Measurements on this series now use your known length.', 'ok');
   };
-  v.root.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('text/x-series')) { e.preventDefault(); v.root.classList.add('drop-target'); } });
-  v.root.addEventListener('dragleave', () => v.root.classList.remove('drop-target'));
-  v.root.addEventListener('drop', (e) => {
-    const uid = e.dataTransfer?.getData('text/x-series');
+  const ours = (e: DragEvent) => !!e.dataTransfer && ['text/x-series', 'text/x-study', 'text/x-saved'].some((t) => e.dataTransfer!.types.includes(t));
+  v.root.addEventListener('dragover', (e) => { if (ours(e)) { e.preventDefault(); e.dataTransfer!.dropEffect = 'copy'; v.root.classList.add('drop-target'); } });
+  v.root.addEventListener('dragleave', (e) => { if (!v.root.contains(e.relatedTarget as Node)) v.root.classList.remove('drop-target'); });
+  v.root.addEventListener('drop', async (e) => {
     v.root.classList.remove('drop-target');
-    if (!uid) return;
+    if (!ours(e)) return;
     e.preventDefault(); e.stopPropagation();
-    const s = lib.allSeries.find((x) => x.uid === uid);
-    if (s) { exitMprIfNeeded(); v.setSeries(s); activate(v); }
+    const dt = e.dataTransfer!;
+    const su = dt.getData('text/x-series'), st = dt.getData('text/x-study'), sv = dt.getData('text/x-saved');
+    if (su) { const s = lib.allSeries.find((x) => x.uid === su); if (s) { exitMprIfNeeded(); v.setSeries(s); activate(v); } return; }
+    if (sv) { await openSaved(sv, false); }
+    const study = lib.studies.find((x) => x.uid === (st || sv));
+    if (study) dropStudy(v, study);
   });
   return v;
 }
@@ -166,10 +172,10 @@ function updateEmptyHints() {
 // ---------------- toolbar ----------------
 interface TB { id: string; label: string; icon: string; tip: string; key?: string; tool?: Tool; run?: (b: HTMLElement) => void; caret?: boolean }
 const TOOLS: (TB | '|' | '>')[] = [
+  { id: 'scroll', label: 'Scroll', icon: 'scroll', tip: 'Scroll through slices by dragging', key: 'S', tool: 'scroll' },
   { id: 'wl', label: 'Window', icon: 'wl', tip: 'Window / level: drag left-right for width, up-down for level', key: 'W', tool: 'wl' },
   { id: 'pan', label: 'Pan', icon: 'pan', tip: 'Pan', key: 'P', tool: 'pan' },
   { id: 'zoom', label: 'Zoom', icon: 'zoom', tip: 'Zoom', key: 'Z', tool: 'zoom' },
-  { id: 'scroll', label: 'Scroll', icon: 'scroll', tip: 'Scroll through slices by dragging', key: 'S', tool: 'scroll' },
   { id: 'magnify', label: 'Loupe', icon: 'magnify', tip: 'Magnifying glass', key: 'M', tool: 'magnify' },
   '|',
   { id: 'length', label: 'Length', icon: 'length', tip: 'Measure length', key: 'L', tool: 'length' },
@@ -491,6 +497,15 @@ function viewportMenu(v: Viewport, x: number, y: number, annId: string | null) {
         ib('reset', 'Reset view (F)', () => v.resetView()));
       const cm = h('div', { class: 'chips' }, ...Object.keys(CMAPS).map((n) => chip(n, () => { v.cmap = n; v.draw(); }, v.cmap === n)));
       m.append(menuHead('Window'), chips, menuHead('View'), row, ...(v.img && !v.img.color ? [menuHead('Colour'), cm] : []), h('hr'));
+      const fusable = fusionCandidates(v);
+      if (v.fusion) {
+        m.append(menuHead(`Fusion · ${v.fusion.vol.series.modality}`),
+          h('div', { class: 'chips' }, ...[0.3, 0.5, 0.7].map((a) => chip(`${Math.round(a * 100)}%`, () => { v.fusion!.alpha = a; v.draw(); }, v.fusion!.alpha === a, 'Opacity'))),
+          h('div', { class: 'chips' }, ...[3, 5, 7, 10, 15].map((x) => chip(`${x}`, () => { v.fusion!.max = x; v.draw(); }, v.fusion!.max === x, 'Top of colour scale (SUV)'))),
+          menuItem('Remove fusion', () => { v.fusion = null; v.draw(); }, { key: 'U' }), h('hr'));
+      } else if (fusable.length) {
+        m.append(menuItem(`Fuse with ${fusable[0].modality} (${fusable[0].desc || 'series ' + fusable[0].number})`, () => fuseInto(v, fusable[0]), { key: 'U', icon: icon('palette') }), h('hr'));
+      }
       m.append(menuItem(isKeyShown(v) ? 'Remove key image star' : 'Star as key image', () => toggleKey(v), { key: '*', icon: icon('star') }));
       m.append(
         menuItem(saved || grid.classList.contains('mpr-max') ? 'Restore layout' : 'Maximise', () => toggleMax(v), { icon: icon('full'), key: 'Dbl-click' }),
@@ -598,7 +613,7 @@ function exitMpr() {
     setLayout(sv[0].rows, sv[0].cols);
     sv.forEach((x, i) => { if (x.series) viewports[i].setSeries(x.series, x.index); else viewports[i].clear(); });
   }
-  if (app.tool === 'crosshair') setTool('wl');
+  if (app.tool === 'crosshair') setTool('scroll');
   updateToolbar(); updateEmptyHints();
 }
 function exitMprIfNeeded() { if (app.mpr) exitMpr(); }
@@ -629,7 +644,7 @@ function renderStudies() {
     studiesEl.append(h('div', { class: 'empty-studies' },
       h('b', {}, 'No studies open'),
       h('span', {}, 'Open DICOM files or a folder, drop them anywhere on this window, or try the demo scans.'),
-      h('button', { class: 'btn', onclick: () => loadDemo() }, 'Load demo scans')));
+      h('div', { class: 'row-btns' }, h('button', { class: 'btn primary', onclick: () => caseLibrary() }, 'Real teaching cases'), h('button', { class: 'btn', onclick: () => loadDemo() }, 'Demo scans'))));
     updateEmptyHints(); renderSaved();
     return;
   }
@@ -648,10 +663,13 @@ function renderStudies() {
     const x = h('button', { class: 'x', 'data-tip': 'Close study', 'aria-label': 'Close study', html: icon('close') });
     x.onclick = (e) => { e.stopPropagation(); closeStudy(st.uid, !!st.demo); };
     const priors = priorsOf(st);
-    const head = h('div', { class: 'study-h', role: 'button', tabindex: '0', 'data-tip': 'Show this study' }, h('b', {}, pname(st)), x,
+    const head = h('div', { class: 'study-h', role: 'button', tabindex: '0', 'data-tip': 'Click to show this study, or drag it onto a viewport to compare' }, h('b', {}, pname(st)), x,
       h('span', { class: 'muted' }, (app.hidePHI ? [st.age.replace(/^0+/, ''), st.sex] : [st.patientId, fmtDate(st.birthDate), st.sex]).filter(Boolean).join(' · ') || '—'),
       h('span', { class: 'muted' }, [pdate(st.date), st.desc].filter(Boolean).join(' · ') || 'Study'));
     head.onclick = () => { showStudy(st.series); closeSideNarrow(); };
+    head.draggable = true;
+    head.ondragstart = (e) => { e.dataTransfer!.setData('text/x-study', st.uid); e.dataTransfer!.effectAllowed = 'copy'; document.body.classList.add('dragging-study'); };
+    head.ondragend = () => document.body.classList.remove('dragging-study');
     head.onkeydown = (e) => { if (e.key === 'Enter') head.click(); };
     const actions = priors.length ? h('div', { class: 'study-a' }, h('button', { class: 'btn sm', onclick: () => compareMenuFor(st) }, h('i', { html: icon('compare') }), `Compare (${priors.length} other)`)) : null;
     studiesEl.append(h('div', { class: 'study', 'data-uid': st.uid }, head, g, actions));
@@ -712,6 +730,132 @@ function closeStudy(uid: string, demo: boolean) {
   renderStudies(); renderMeasures();
 }
 
+// ---------------- fusion (PET/CT) ----------------
+/** Series that can be blended over this viewport: same frame of reference, a functional modality, not the one shown. */
+function fusionCandidates(v: Viewport): Series[] {
+  const s = v.series;
+  if (!s || s.kind !== 'image' || !s.frameOfRef || (v.mode !== 'stack' && v.mode !== 'mpr')) return [];
+  return s.study.series.filter((x) => x !== s && x.kind === 'image' && x.frameOfRef === s.frameOfRef && ['PT', 'NM'].includes(x.modality) && !canBuildVolume(x));
+}
+async function fuseInto(v: Viewport, pet: Series, quiet = false) {
+  let vol: Volume;
+  try { vol = await getVolume(pet); } catch (e: any) { showToast(e.message, 'err'); return; }
+  const suv = pet.images[0]?.units === 'SUV';
+  v.fusion = { vol, alpha: 0.5, max: suv ? 7 : Math.round(vol.max * 0.6) };
+  hideProgress(); v.draw();
+  if (!quiet) showToast(`${pet.modality} fused in colour. Right-click for opacity and scale, U to toggle.`, 'ok');
+}
+function toggleFusion() {
+  const v = activeVp(); if (!v) return;
+  if (v.fusion) { v.fusion = null; v.draw(); return; }
+  const c = fusionCandidates(v);
+  if (c.length) fuseInto(v, c[0]); else showToast('Fusion needs a PET (or NM) series from the same scan');
+}
+
+// ---------------- teaching case library ----------------
+function caseLibrary() {
+  const d = dialog('Teaching cases');
+  d.body.append(h('p', { class: 'muted' }, 'Real, anonymised scans from public research archives, free to use for teaching. They open here without being saved to your library.'));
+  const grid = h('div', { class: 'cases' });
+  for (const c of CASES) {
+    grid.append(h('div', { class: 'case' },
+      h('div', { class: 'case-top' }, h('span', { class: 'badge-mod' }, c.modality), h('span', { class: 'muted small' }, `${c.region} · ${c.size}`)),
+      h('b', {}, c.title),
+      h('p', {}, c.history),
+      h('div', { class: 'case-foot' },
+        h('span', { class: 'muted small' }, `${c.source.replace(/ \(.*\)/, '')} · ${c.licence}`),
+        h('button', { class: 'btn primary sm', onclick: () => { d.close(); openCase(c); } }, 'Open case'))));
+  }
+  d.body.append(grid,
+    h('p', { class: 'muted small' }, 'Source: The Cancer Imaging Archive, via the NCI Imaging Data Commons. Each case lists its collection, DOI and licence. Not for diagnostic use.'));
+  d.foot.append(h('button', { class: 'btn', onclick: d.close }, 'Close'));
+}
+const casePid = (c: TeachingCase) => /patient ([^)]+)\)/.exec(c.source)?.[1] ?? '';
+async function openCase(c: TeachingCase) {
+  let studies = lib.studies.filter((s) => s.patientId === casePid(c));
+  if (!studies.length) {
+    showProgress(0.02, `Downloading ${c.title}…`);
+    let bytes: Uint8Array;
+    try {
+      const r = await fetch(c.file);
+      if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+      const total = +(r.headers.get('content-length') ?? 0);
+      const parts: Uint8Array[] = []; let got = 0;
+      const rd = r.body.getReader();
+      for (;;) {
+        const { done, value } = await rd.read(); if (done) break;
+        parts.push(value); got += value.length;
+        showProgress(total ? 0.02 + 0.46 * (got / total) : 0.25, `Downloading ${c.title}… ${(got / 1e6).toFixed(0)} MB`);
+      }
+      bytes = new Uint8Array(got); let o = 0; for (const p of parts) { bytes.set(p, o); o += p.length; }
+    } catch (e: any) { hideProgress(); showToast(`Could not load the case (${e?.message ?? e})`, 'err'); return; }
+    await loadBuffers([{ name: c.file.split('/').pop()!, bytes }], 'Opened case:', true, false);
+    studies = lib.studies.filter((s) => s.patientId === casePid(c));
+  }
+  if (!studies.length) return;
+  await hangCase(c, studies);
+  caseCard(c);
+}
+function goToPoint(v: Viewport, p: V3) {
+  const s = v.series; if (!s || v.mode !== 'stack') return;
+  let best = -1, bd = Infinity;
+  s.images.forEach((im, i) => { if (!im.geo) return; const d = Math.abs(dot(sub(p, im.geo.origin), im.geo.normal)); if (d < bd) { bd = d; best = i; } });
+  if (best >= 0) v.setIndex(best);
+}
+async function hangCase(c: TeachingCase, studies: Study[]) {
+  exitMprIfNeeded();
+  if (c.compare && studies.length >= 2) {
+    const [older, newer] = [...studies].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    showStudy(newer.series); compare(newer, older);
+    return;
+  }
+  const all = studies.flatMap((s) => s.series).filter((s) => s.kind === 'image');
+  saved = null; setLayout(c.rows, c.cols);
+  const used = new Set<Series>();
+  const fuse: [Viewport, Series][] = [];
+  c.panes.forEach((p, i) => {
+    const ok = (x: Series) => p.series.test(x.desc) && (!p.study || p.study.test(x.study.desc));
+    const s = all.find((x) => ok(x) && !used.has(x)) ?? all.find(ok);
+    const v = viewports[i];
+    if (!s || !v) return;
+    used.add(s); v.setSeries(s);
+    if (c.focus && !p.nofocus) goToPoint(v, c.focus);
+    const pr = p.preset ? PRESETS.find((x) => x.key === p.preset) : null;
+    if (pr) { v.ww = pr.ww; v.wc = pr.wc; v.wlSet = true; }
+    if (p.window) { v.ww = p.window[1] - p.window[0]; v.wc = (p.window[0] + p.window[1]) / 2; v.wlSet = true; }
+    if (p.invert) v.invert = true;
+    if (p.cmap) v.cmap = p.cmap;
+    if (p.fuse) { const pet = fusionCandidates(v)[0]; if (pet) fuse.push([v, pet]); }
+    v.draw();
+  });
+  activate(viewports[0]);
+  app.syncScroll = true; relink(); updateToolbar(); updateStatus(); markShown();
+  for (const [v, pet] of fuse) await fuseInto(v, pet, true);
+}
+function caseCard(c: TeachingCase) {
+  document.getElementById('case-card')?.remove();
+  const findings = h('div', { class: 'cc-find', hidden: true },
+    h('b', {}, 'Findings'), h('ul', {}, ...c.findings.map((f) => h('li', {}, f))));
+  const reveal = h('button', { class: 'btn sm primary' }, 'Reveal findings');
+  reveal.onclick = () => { findings.hidden = !findings.hidden; reveal.textContent = findings.hidden ? 'Reveal findings' : 'Hide findings'; };
+  const body = h('div', { class: 'cc-body' },
+    h('p', {}, h('b', {}, 'History  '), c.history),
+    h('details', { class: 'cc-look', open: true }, h('summary', {}, 'How to explore'), h('ul', {}, ...c.look.map((f) => h('li', {}, f)))),
+    findings,
+    h('div', { class: 'cc-row' }, reveal),
+    h('p', { class: 'cc-src' }, `${c.source}. ${c.changes} Licence ${c.licence}. DOI ${c.doi}`));
+  const min = h('button', { class: 'ib', 'aria-label': 'Minimise', 'data-tip': 'Minimise', html: icon('list') });
+  const x = h('button', { class: 'ib', 'aria-label': 'Close case notes', 'data-tip': 'Close', html: icon('close') });
+  const card = h('section', { id: 'case-card', class: 'case-card', 'aria-label': 'Case notes' },
+    h('header', {}, h('span', { class: 'badge-mod' }, c.modality), h('b', {}, c.title), min, x), body);
+  min.onclick = () => card.classList.toggle('min');
+  x.onclick = () => card.remove();
+  $('main').append(card);
+  // tuck the notes away once the user starts working on the images
+  const tuck = (e: Event) => { if (!card.contains(e.target as Node) && (e.target as HTMLElement).closest?.('.vp')) { card.classList.add('min'); card.querySelector('details')?.removeAttribute('open'); document.removeEventListener('pointerdown', tuck, true); } };
+  setTimeout(() => document.addEventListener('pointerdown', tuck, true), 300);
+}
+
 // ---------------- comparison (priors) ----------------
 function compareMenuFor(st?: Study) {
   if (!st) return;
@@ -722,35 +866,68 @@ function compareMenuFor(st?: Study) {
   for (const p of priors) d.body.append(h('button', { class: 'btn', onclick: () => { d.close(); compare(st, p); } }, `${fmtDate(p.date) || 'Undated'} · ${p.desc || 'Study'}`));
 }
 /** Side by side: current series on the left, the closest match from the other study on the right, scrolling linked. */
-function compare(a: Study, b: Study) {
-  exitMprIfNeeded();
-  const v = activeVp();
-  const left = v?.series && v.series.study === a ? v.series : a.series.find((s) => s.kind === 'image');
-  if (!left) return;
+/** The series in study b that best matches `left` (same modality, plane and description). */
+function bestMatch(left: Series, b: Study): Series | undefined {
   const normal = (s: Series) => s.images[0]?.geo?.normal;
+  const words = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
   const score = (s: Series) => {
     if (s.kind !== 'image') return -1;
     let k = 0;
     if (s.modality === left.modality) k += 4;
     const n1 = normal(s), n0 = normal(left);
     if (n1 && n0 && Math.abs(n1[0] * n0[0] + n1[1] * n0[1] + n1[2] * n0[2]) > 0.9) k += 3;
-    const words = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
     const wa = words(left.desc), wb = words(s.desc);
     for (const w of wa) if (wb.has(w)) k += 1;
+    if (s.images.length < 4) k -= 2; // scouts last
     return k + Math.min(1, s.images.length / 50);
   };
-  const right = [...b.series].sort((x, y) => score(y) - score(x))[0];
+  return [...b.series].filter((s) => s.kind === 'image').sort((x, y) => score(y) - score(x))[0];
+}
+function lineUp(ref: Viewport, others: Viewport[]) {
+  const f = ref.series && ref.series.images.length > 1 ? ref.index / (ref.series.images.length - 1) : 0.5;
+  for (const x of others) if (x.series?.kind === 'image') x.setIndex(Math.round(f * (x.series.images.length - 1)));
+}
+/** Side by side: current series on the left, the closest match from the other study on the right, scrolling linked. */
+function compare(a: Study, b: Study) {
+  exitMprIfNeeded();
+  const v = activeVp();
+  const left = v?.series && v.series.study === a ? v.series : a.series.find((s) => s.kind === 'image');
+  if (!left) return;
+  const right = bestMatch(left, b);
+  if (!right) return;
   saved = null;
   setLayout(1, 2);
-  const [older, newer] = (a.date || '') >= (b.date || '') ? [right, left] : [left, right];
-  viewports[0].setSeries(newer === left ? left : right);
-  viewports[1].setSeries(older === left ? left : right);
-  // line up by relative position, then link
-  const f = (v?.series === left && left.images.length > 1) ? v.index / (left.images.length - 1) : 0.5;
-  for (const x of viewports.slice(0, 2)) x.setIndex(Math.round(f * (x.series!.images.length - 1)));
+  const newer = (a.date || '') >= (b.date || '');
+  viewports[0].setSeries(newer ? left : right);
+  viewports[1].setSeries(newer ? right : left);
+  const ref = viewports[newer ? 0 : 1];
+  ref.setIndex(v?.series === left ? v.index : Math.floor(left.images.length / 2));
+  lineUp(ref, viewports.slice(0, 2).filter((x) => x !== ref));
   activate(viewports[0]);
   app.syncScroll = true; relink(); updateToolbar(); updateStatus();
   showToast('Side by side, scrolling linked. Press K to unlink, adjust one side, then K again.');
+}
+/** A study dropped on a viewport: pick its best-matching series for comparison. */
+function dropStudy(v: Viewport, study: Study) {
+  exitMprIfNeeded();
+  const ref = visible().find((x) => x !== v && x.series?.kind === 'image' && x.series.study !== study)
+    ?? (v.series?.kind === 'image' && v.series.study !== study ? v : null);
+  if (!ref) { showStudy(study.series); return; }
+  const match = bestMatch(ref.series!, study);
+  if (!match) { showToast('That study has no images to compare'); return; }
+  let target = v;
+  if (ref === v) {
+    // only one image on screen: make room for the comparison on the right
+    if (rows * cols === 1) { const keep = v.series!, idx = v.index; saved = null; setLayout(1, 2); viewports[0].setSeries(keep); viewports[0].setIndex(idx); target = viewports[1]; }
+    else target = visible().find((x) => x !== v && !x.series) ?? visible().find((x) => x !== v)!;
+  }
+  const r = ref === v && rows * cols === 2 ? viewports[0] : ref;
+  target.setSeries(match);
+  lineUp(r, [target]);
+  activate(target);
+  app.syncScroll = true; relink(); updateToolbar(); updateStatus(); markShown();
+  const when = fmtDate(study.date);
+  showToast(`Comparing with ${when ? when + ' · ' : ''}${match.desc || match.modality}. Scrolling linked (K to unlink).`);
 }
 
 // ---------------- saved library ----------------
@@ -763,21 +940,24 @@ async function renderSaved() {
   if (!notOpen.length) return;
   savedEl.append(h('div', { class: 'saved-h' }, h('span', {}, `Kept on this computer`), h('button', { class: 'link', onclick: () => worklist() }, 'See all')));
   for (const s of notOpen.slice(0, 8)) {
-    const b = h('button', { class: 'saved-row', 'data-tip': 'Open this study' },
+    const b = h('button', { class: 'saved-row', 'data-tip': 'Open this study, or drag it onto a viewport to compare' },
       h('b', {}, pname(s)),
       h('span', { class: 'muted' }, [pdate(s.date), s.modalities.join('/'), s.desc].filter(Boolean).join(' · ')));
     b.onclick = () => openSaved(s.uid);
+    b.draggable = true;
+    b.ondragstart = (e) => { e.dataTransfer!.setData('text/x-saved', s.uid); e.dataTransfer!.effectAllowed = 'copy'; document.body.classList.add('dragging-study'); };
+    b.ondragend = () => document.body.classList.remove('dragging-study');
     savedEl.append(b);
   }
   if (notOpen.length > 8) savedEl.append(h('button', { class: 'link', onclick: () => worklist() }, `${notOpen.length - 8} more…`));
 }
-async function openSaved(uid: string) {
+async function openSaved(uid: string, show = true) {
   const open = lib.studies.find((s) => s.uid === uid);
-  if (open) { showStudy(open.series); return; }
+  if (open) { if (show) showStudy(open.series); return; }
   showProgress(0.3, 'Opening from library…');
   const files = await store.loadStudyFiles(uid);
   if (!files.length) { hideProgress(); showToast('That study could not be read from storage', 'err'); return; }
-  await loadBuffers(files, 'Opened', true);
+  await loadBuffers(files, 'Opened', true, show);
 }
 async function persist(files: DicomFile[]) {
   if (!prefs.keepLibrary || !files.length) return;
@@ -927,11 +1107,14 @@ $('btn-side').onclick = toggleSide;
 const closeSideNarrow = () => $('side').classList.remove('open');
 $('btn-worklist').innerHTML = icon('list') + '<span>Study list</span>';
 $('btn-worklist').onclick = () => worklist();
+$('btn-cases').innerHTML = icon('star') + '<span>Cases</span>';
+$('btn-cases').dataset.tip = 'Real teaching cases';
+$('btn-cases').onclick = () => caseLibrary();
 
 // ---------------- status bar ----------------
 const TOOL_NAME: Record<string, string> = { freehand: 'Freehand ROI', calibrate: 'Calibrate', wl: 'Window/level', pan: 'Pan', zoom: 'Zoom', scroll: 'Scroll', magnify: 'Loupe', length: 'Length', angle: 'Angle', cobb: 'Cobb angle', ellipse: 'Ellipse', rect: 'Rectangle', probe: 'Point value', arrow: 'Arrow', text: 'Text', crosshair: 'Crosshair' };
 function updateStatus() {
-  $('st-mouse').innerHTML = `<i>${icon('mouse')}</i><b>Left</b> ${TOOL_NAME[app.tool] ?? app.tool}<b>Right</b> Zoom · click for menu<b>Middle</b> Pan<b>Wheel</b> Slices`;
+  $('st-mouse').innerHTML = `<i>${icon('mouse')}</i><b>Left</b> ${TOOL_NAME[app.tool] ?? app.tool}<b>Right</b> ${app.tool === 'wl' ? 'Zoom' : 'Window'} · click for menu<b>Middle</b> Pan<b>Wheel</b> Slices`;
   const st = activeVp()?.series?.study;
   $('st-pt').textContent = !st ? '' : app.hidePHI ? [pname(st), st.sex, st.desc].filter(Boolean).join('  ·  ') : [fmtPN(st.patientName) || 'Unnamed', st.patientId && `ID ${st.patientId}`, st.birthDate && `Born ${fmtDate(st.birthDate)}`, st.sex, st.date && `Study ${fmtDate(st.date)}`, st.desc].filter(Boolean).join('  ·  ');
   $('st-right').textContent = [app.hidePHI ? 'Teaching mode' : '', app.syncScroll ? 'Scroll linked' : '', `${lib.studies.length} open`, 'Local only · not for diagnosis'].filter(Boolean).join('  ·  ');
@@ -977,7 +1160,7 @@ async function loadFileList(files: File[]) {
   }
   await loadBuffers(bufs);
 }
-async function loadBuffers(raw: Buf[], label?: string, fromStore = false) {
+async function loadBuffers(raw: Buf[], label?: string, fromStore = false, show = true) {
   showProgress(0.5, 'Reading files…');
   let bufs: Buf[];
   try { bufs = await expand(raw); } catch (e: any) { hideProgress(); showToast(`Could not open archive: ${e?.message ?? e}`, 'err'); return; }
@@ -998,8 +1181,9 @@ async function loadBuffers(raw: Buf[], label?: string, fromStore = false) {
   if (skipped) parts.push(`${skipped} not DICOM`);
   showToast(parts.join(' · '), added ? 'ok' : 'err');
   const freshStudies = lib.studies.filter((s) => !before.has(s.uid));
-  if (freshStudies.length) showStudy(freshStudies[0].series);
+  if (freshStudies.length && show) showStudy(freshStudies[0].series);
   if (!fromStore) persist(fresh);
+  return freshStudies;
 }
 /** Hanging protocol: main series first (scouts/localisers and documents last), layout sized to the study. */
 function showStudy(series: Series[]) {
@@ -1194,6 +1378,9 @@ function commands(): Cmd[] {
     { label: 'Open files…', key: 'Ctrl+O', run: () => ($('in-files') as HTMLInputElement).click() },
     { label: 'Open folder…', run: () => ($('in-dir') as HTMLInputElement).click() },
     { label: 'Study list', key: 'N', run: () => worklist() },
+    { label: 'Teaching cases (real scans)', run: () => caseLibrary() },
+    ...CASES.map((c) => ({ label: `Case: ${c.title}`, run: () => openCase(c) })),
+    { label: 'Fuse PET with CT (toggle)', key: 'U', run: () => toggleFusion() },
     { label: 'Teaching mode (hide patient details)', key: 'Y', run: () => toggleTeaching() },
     { label: 'Star as key image', key: '*', run: () => { const v = activeVp(); if (v) toggleKey(v); } },
     { label: 'Key images slideshow', run: () => $('keys-show').click() },
@@ -1263,9 +1450,10 @@ function welcome() {
   d.body.append(
     h('p', { class: 'muted' }, 'A free DICOM viewer for teaching and learning. Everything stays on this computer.'),
     tip('open', 'Open scans', 'Drop files, a folder (e.g. from a CD) or a ZIP anywhere. Studies are kept for next time.'),
-    tip('wl', 'Look', 'Wheel scrolls slices. Drag to window. Lung, Bone, Brain and Soft tissue are one click away (keys 1–4).'),
+    tip('wl', 'Look', 'Drag or wheel to scroll through slices. Right-drag (or the W tool) changes brightness and contrast. Lung, Bone, Brain and Soft tissue are one click away (keys 1–4).'),
     tip('length', 'Measure', 'Length, angle, oval, freehand and more. Right-click anything for options.'),
     tip('mpr', 'Reformat', 'MPR shows axial, coronal and sagittal with a 3D view. Compare puts an earlier scan side by side.'),
+    tip('list', 'Real cases', 'Teaching cases opens real anonymised scans: lung cancer PET/CT, kidney mass, brain glioma and COVID chest X-rays.'),
     tip('star', 'Teach', 'Star key images, write a report from a template, and save a slideshow. Teaching mode hides names.'),
     tip('search', 'Find anything', 'Press Ctrl+K (or /) to search every command, window and series.'),
   );
@@ -1321,6 +1509,7 @@ document.addEventListener('keydown', (e) => {
     case '/': e.preventDefault(); palette(); break;
     case '*': if (v) toggleKey(v); break;
     case 'y': case 'Y': toggleTeaching(); break;
+    case 'u': case 'U': toggleFusion(); break;
     case 'd': case 'D': setTool('freehand'); break;
     case '+': case '=': zoomBy(1.2); break;
     case '-': case '_': zoomBy(1 / 1.2); break;

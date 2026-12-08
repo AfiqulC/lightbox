@@ -13,7 +13,7 @@ export interface MprState {
 }
 
 export const app = {
-  tool: 'wl' as Tool,
+  tool: 'scroll' as Tool,
   refLines: true,
   syncScroll: false,
   syncWL: false,

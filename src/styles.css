@@ -157,7 +157,10 @@ button,input,select,textarea{font:inherit;color:inherit}
 .doc .doc-head{font-size:12.5px;color:#666;margin-bottom:8px}
 .doc .btn{color:#1b1b1b;background:#fff;border-color:#bbb}
 .vr{position:absolute;inset:0}.vr canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
-.vr-preset{position:absolute;top:58px;right:8px;background:rgba(20,23,26,.9);border:1px solid var(--line);border-radius:7px;padding:6px 8px;font-size:13px}
+.vr-presets{position:absolute;top:40px;left:50%;transform:translateX(-50%);display:flex;gap:2px;padding:3px;background:rgba(14,16,19,.88);border:1px solid var(--line);border-radius:10px;backdrop-filter:blur(6px);z-index:3;max-width:calc(100% - 20px);flex-wrap:wrap;justify-content:center}
+.vr-presets button{background:none;border:0;color:var(--muted);padding:5px 10px;border-radius:7px;font-size:12.5px;cursor:pointer;white-space:nowrap}
+.vr-presets button:hover{color:var(--ink);background:rgba(255,255,255,.06)}
+.vr-presets button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
 .vr-msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted)}
 #drop{position:absolute;inset:10px;border:2px dashed var(--accent);border-radius:14px;background:rgba(11,13,15,.82);display:grid;place-items:center;font-size:18px;z-index:5;pointer-events:none}
 #drop[hidden]{display:none}
@@ -289,3 +292,32 @@ table.tags .del{color:var(--err)}
 .wtip svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .wtip div{display:flex;flex-direction:column}.wtip span{color:var(--muted);font-size:13.5px}
 body.teaching #st-right{color:#ffd84d}
+body.dragging-study .vp::after{content:'Drop here to compare';position:absolute;inset:12px;display:grid;place-items:center;border:2px dashed rgba(108,196,255,.45);border-radius:12px;color:var(--accent);font-weight:600;font-size:15px;background:rgba(108,196,255,.05);pointer-events:none;z-index:5}
+body.dragging-study .vp.drop-target::after{border-color:var(--accent);background:rgba(108,196,255,.14)}
+.study-h[draggable=true]{cursor:grab}
+/* teaching cases */
+.cases{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin:12px 0}
+.case{display:flex;flex-direction:column;gap:8px;padding:14px;background:var(--panel2);border:1px solid var(--line);border-radius:12px}
+.case b{font-size:15px}
+.case p{margin:0;color:var(--muted);font-size:13px;line-height:1.45;flex:1}
+.case-top{display:flex;justify-content:space-between;align-items:center}
+.case-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px}
+.badge-mod{display:inline-block;padding:2px 8px;border-radius:999px;background:rgba(108,196,255,.14);color:var(--accent);font-size:11.5px;font-weight:600;letter-spacing:.02em;white-space:nowrap}
+.row-btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.case-card{position:absolute;left:12px;bottom:12px;z-index:20;width:min(340px,calc(100% - 24px));max-height:min(62%,520px);display:flex;flex-direction:column;background:rgba(17,20,23,.94);border:1px solid #333b44;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.5);backdrop-filter:blur(8px);font-size:13px}
+.case-card header{display:flex;align-items:center;gap:8px;padding:10px 8px 10px 12px;border-bottom:1px solid var(--line)}
+.case-card header b{flex:1;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.case-card .ib{background:none;border:0;color:var(--muted);width:28px;height:28px;border-radius:7px;display:grid;place-items:center;cursor:pointer}
+.case-card .ib:hover{background:rgba(255,255,255,.07);color:var(--ink)}
+.case-card .ib svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8}
+.case-card.min .cc-body{display:none}
+.cc-body{padding:10px 14px 12px;overflow:auto;line-height:1.45}
+.cc-body p{margin:0 0 8px}
+.cc-body ul{margin:0 0 10px;padding-left:18px}
+.cc-body li{margin:3px 0}
+.cc-look{color:var(--muted);margin-bottom:8px}.cc-look summary{cursor:pointer;color:var(--ink);font-weight:600;margin-bottom:4px}
+.case-card.min{width:auto;max-width:min(340px,calc(100% - 24px))}
+.cc-find{background:rgba(255,180,84,.08);border:1px solid rgba(255,180,84,.3);border-radius:8px;padding:8px 10px 2px;margin-bottom:10px}
+.cc-find b{color:var(--warn)}
+.cc-row{display:flex;gap:8px;margin-bottom:8px}
+.cc-src{color:#7d8791;font-size:11.5px}

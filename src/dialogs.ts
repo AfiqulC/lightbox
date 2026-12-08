@@ -271,7 +271,7 @@ const safe = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 50) || '
 export function helpDialog() {
   const d = dialog('Shortcuts and mouse', { narrow: true });
   const rows: [string, string][] = [
-    ['Left drag', 'Active tool (shown in the status bar)'], ['Right drag / Ctrl+drag', 'Zoom'], ['Right click', 'Menu: presets, orientation, copy, save, tags'],
+    ['Left drag', 'Active tool (shown in the status bar)'], ['Right drag', 'Window / level (zoom when the Window tool is on)'], ['U', 'Fuse PET over CT (toggle)'], ['Ctrl+drag', 'Zoom'], ['Right click', 'Menu: presets, orientation, copy, save, tags'],
     ['Middle drag / Shift+drag', 'Pan'], ['Wheel', 'Scroll slices'], ['Ctrl+wheel', 'Zoom at pointer'], ['Two fingers', 'Pinch to zoom and pan'],
     ['Double-click  /  Enter', 'Maximise / restore viewport'], ['Slice bar (right edge)', 'Drag to move through the series; shading shows loaded images'],
     ['W  P  Z  S  M', 'Window, pan, zoom, scroll, magnifier'], ['L  A  C  E  R  V', 'Length, angle, Cobb, ellipse, rectangle, point value'],
