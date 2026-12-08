@@ -111,6 +111,7 @@ function makeViewport() {
 }
 
 function setLayout(r: number, c: number) {
+  if (isPhone() && !app.mpr) { r = 1; c = 1; }
   rows = r; cols = c;
   const n = r * c;
   while (viewports.length < n) viewports.push(makeViewport());
@@ -281,6 +282,7 @@ function updateToolbar() {
   tbButtons.get('vr')!.toggleAttribute('disabled', !canVol && !app.mpr);
   tbButtons.get('mpr')!.toggleAttribute('disabled', !canVol && !app.mpr);
   tbButtons.get('tags')!.toggleAttribute('disabled', !v?.series);
+  if (typeof updatePhone === 'function') updatePhone();
 }
 const withVp = (f: (v: Viewport) => void) => { const v = activeVp(); if (v && (v.mode === 'stack' || v.mode === 'mpr')) f(v); };
 const activeImage = (): Image | undefined => { const v = activeVp(); return v?.mode === 'stack' ? v.series?.images[v.index] : undefined; };
@@ -1889,6 +1891,19 @@ function openTab(name: string) { (document.querySelector(`.tab[data-tab="${name}
 function welcome() {
   const d = dialog('Welcome to Lightbox Viewer', { narrow: true });
   const tip = (ic: string, t: string, b: string) => h('div', { class: 'wtip' }, h('i', { html: icon(ic) }), h('div', {}, h('b', {}, t), h('span', {}, b)));
+  if (isPhone()) {
+    d.body.append(
+      h('p', { class: 'muted' }, 'A free DICOM viewer for teaching and learning. Scans stay on this phone.'),
+      tip('scroll', 'Scroll', 'Swipe up or down on the image to move through the slices.'),
+      tip('zoom', 'Zoom and move', 'Pinch with two fingers to zoom. Drag with two fingers to move the image.'),
+      tip('contrast', 'Contrast', 'Tap Contrast for lung, bone, brain and other windows, or drag on the image.'),
+      tip('image', 'Series', 'Tap Series to switch between the scans in a study.'),
+      tip('star', 'Real cases', 'More → Teaching cases opens real anonymised scans to learn from.'),
+    );
+    d.foot.append(h('button', { class: 'btn primary', onclick: d.close }, 'Start'));
+    prefs.welcomed = true; savePrefs();
+    return;
+  }
   d.body.append(
     h('p', { class: 'muted' }, 'A free DICOM viewer for teaching and learning. Everything stays on this computer.'),
     tip('open', 'Open scans', 'Drop files, a folder (e.g. from a CD) or a ZIP anywhere. Studies are kept for next time.'),
@@ -2003,6 +2018,89 @@ function drawIcon() {
 function mprAxes(): MprState['P'] {
   return [{ u: [1, 0, 0], v: [0, 1, 0] }, { u: [1, 0, 0], v: [0, 0, -1] }, { u: [0, 1, 0], v: [0, 0, -1] }];
 }
+
+
+// ---------------- phone layout ----------------
+/** Small screens get a simpler app: one image, a few big buttons at the bottom, everything else in sheets. */
+function isPhone() { return matchMedia('(max-width: 700px), (max-height: 500px) and (pointer: coarse)').matches; }
+let sheetEl: HTMLElement | null = null;
+function closeSheet() { sheetEl?.remove(); sheetEl = null; }
+function sheet(title: string, build: (m: HTMLElement) => void) {
+  closeSheet(); closeMenu();
+  const body = h('div', { class: 'menu sheet-b', role: 'menu' });
+  build(body);
+  const close = h('button', { class: 'icon-btn', 'aria-label': 'Close', html: icon('close'), onclick: closeSheet });
+  const el = h('div', { class: 'sheet-scrim' }, h('div', { class: 'sheet', role: 'dialog', 'aria-label': title }, h('div', { class: 'sheet-h' }, h('b', {}, title), close), body));
+  el.addEventListener('pointerdown', (e) => { if (e.target === el) closeSheet(); });
+  // any choice closes the sheet
+  body.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('button'); if (b && !b.closest('.keep')) setTimeout(closeSheet); });
+  document.body.append(el);
+  sheetEl = el;
+}
+const phoneBtn = (id: string, ic: string, label: string, run: () => void) =>
+  h('button', { class: 'pb', id: 'pb-' + id, 'aria-label': label, onclick: run, html: icon(ic) + `<span>${label}</span>` });
+function phoneTool(t: Tool) { closeSheet(); setTool(t); }
+const phoneBar = h('nav', { id: 'phonebar', 'aria-label': 'Tools' },
+  phoneBtn('scroll', 'scroll', 'Scroll', () => phoneTool('scroll')),
+  phoneBtn('wl', 'contrast', 'Contrast', () => {
+    setTool('wl');
+    const v = activeVp();
+    sheet('Contrast', (m) => {
+      m.append(h('p', { class: 'mnote' }, 'Drag on the image: left–right for contrast, up–down for brightness. Or pick a window:'));
+      m.append(...presetItems());
+      m.append(h('hr'), menuItem('Invert', () => withVp((x) => { x.invert = !x.invert; x.draw(); }), { on: !!v?.invert, icon: icon('invert') }));
+    });
+  }),
+  phoneBtn('measure', 'length', 'Measure', () => sheet('Measure', (m) => {
+    for (const t of MEASURE.filter((x) => !['cobb', 'calibrate', 'freehand'].includes(x.tool))) m.append(menuItem(t.label, () => phoneTool(t.tool), { on: app.tool === t.tool, icon: icon(t.icon) }));
+    m.append(h('hr'), menuItem('Show measurements', () => openTab('measures'), { icon: icon('list') }), menuItem('Undo', () => annotations.undo(), { icon: icon('undo') }));
+  })),
+  phoneBtn('series', 'image', 'Series', () => { closeSheet(); openTab('studies'); }),
+  phoneBtn('more', 'menu', 'More', () => sheet('More', (m) => {
+    const v = activeVp();
+    const stack = !!v && (v.mode === 'stack' || v.mode === 'mpr');
+    m.append(
+      menuItem('Teaching cases', () => caseLibrary(), { icon: icon('star') }),
+      menuItem('Open files…', () => ($('in-files') as HTMLInputElement).click(), { icon: icon('file') }),
+      h('hr'),
+      menuItem('Reset view', () => withVp((x) => x.resetView()), { icon: icon('reset'), disabled: !stack }),
+      menuItem(v?.cineTimer ? 'Stop cine' : 'Play cine', () => toggleCine(), { icon: icon(v?.cineTimer ? 'pause' : 'play'), disabled: !(v?.mode === 'stack' && v.count > 1) }),
+      menuItem(app.mpr ? 'Exit MPR' : 'MPR (3 planes)', () => toggleMpr(), { icon: icon('mpr'), disabled: tbButtons.get('mpr')!.hasAttribute('disabled') }),
+      menuItem('3D', () => show3D(), { icon: icon('vr'), disabled: tbButtons.get('vr')!.hasAttribute('disabled') }),
+      menuItem('Pan', () => phoneTool('pan'), { icon: icon('pan'), on: app.tool === 'pan' }),
+      h('hr'),
+      menuItem('Colour, rotate and flip…', () => setTimeout(() => sheet('Image', (mm) => {
+        mm.append(menuHead('Colour map'));
+        for (const n of Object.keys(CMAPS)) mm.append(menuItem(n, () => setCmap(n), { on: (v?.cmap ?? 'Grey') === n, icon: swatch(n) }));
+        mm.append(menuHead('Orientation'), ...orientItems());
+      })), { icon: icon('palette'), disabled: !stack }),
+      menuItem('DICOM tags', () => showTags(), { icon: icon('tags'), disabled: !v?.series }),
+      menuItem('Anonymise', () => anonymise(), { icon: icon('anon') }),
+      menuItem('Export', () => exportDialog(activeVp()), { icon: icon('export') }),
+      menuItem('Teaching mode (hide names)', () => toggleTeaching(), { on: app.hidePHI }),
+      h('hr'),
+      menuItem('How to use', () => welcome(), { icon: icon('help') }),
+    );
+  })),
+);
+const phoneTitle = h('div', { id: 'ph-title' });
+$('bar').append(phoneTitle);
+appEl.append(phoneBar);
+function updatePhone() {
+  if (!document.getElementById('phonebar')) return; // still starting up
+  const on = isPhone();
+  const was = document.body.classList.contains('phone');
+  document.body.classList.toggle('phone', on);
+  if (on && !was && rows * cols > 1 && !app.mpr) setLayout(1, 1);
+  if (!on) { closeSheet(); return; }
+  for (const id of ['scroll', 'wl']) document.getElementById('pb-' + id)?.classList.toggle('on', app.tool === id);
+  const mt = MEASURE.find((t) => t.tool === app.tool);
+  const mb = document.getElementById('pb-measure');
+  if (mb) { mb.classList.toggle('on', !!mt); mb.innerHTML = icon(mt?.icon ?? 'length') + `<span>${mt ? mt.label.split(' ')[0] : 'Measure'}</span>`; }
+  const v = activeVp(), s = v?.series;
+  phoneTitle.textContent = s ? (app.mpr ? 'MPR · ' : '') + [s.modality, s.desc || s.study.desc].filter(Boolean).join(' · ') : 'Lightbox Viewer';
+}
+matchMedia('(max-width: 700px), (max-height: 500px) and (pointer: coarse)').addEventListener('change', () => { updatePhone(); requestAnimationFrame(() => visible().forEach((v) => v.resize())); });
 
 // ---------------- start ----------------
 document.body.classList.toggle('teaching', app.hidePHI);

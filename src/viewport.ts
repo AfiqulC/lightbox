@@ -995,7 +995,7 @@ export class Viewport {
     c.addEventListener('dblclick', () => this.onmaximize(this));
     c.addEventListener('pointerdown', (e) => {
       this.onactivate(this);
-      c.setPointerCapture(e.pointerId);
+      try { c.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pts.size === 2) {
         const [a, b] = [...pts.values()];
@@ -1060,8 +1060,13 @@ export class Viewport {
         case 'pan': this.panX = drag.panX + dx; this.panY = drag.panY + dy; this.draw(); break;
         case 'zoom': this.zoom = Math.max(0.1, Math.min(40, drag.zoom * Math.exp(-dy / 150))); this.draw(); break;
         case 'scroll': {
-          drag.acc += dy; const step = Math.max(2, 300 / Math.max(10, this.count));
-          while (Math.abs(drag.acc) >= step) { this.scrollBy(Math.sign(drag.acc)); drag.acc -= Math.sign(drag.acc) * step; }
+          // fingers move further than a mouse: on touch, a full-height swipe covers about half the stack
+          const touch = e.pointerType === 'touch';
+          const hCss = this.canvas.height / this.dpr;
+          // dy is the distance from where the drag began; drag.acc counts the slices already moved
+          const step = touch ? Math.max(7, (hCss * 2) / Math.max(10, this.count)) : Math.max(2, 300 / Math.max(10, this.count));
+          const want = Math.trunc(dy / step);
+          if (want !== drag.acc) { this.scrollBy(want - drag.acc); drag.acc = want; }
           break;
         }
         case 'magnify': this.loupe = [x, y]; this.draw(); break;
