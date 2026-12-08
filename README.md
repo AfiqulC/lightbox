@@ -16,7 +16,7 @@ A free DICOM viewer for teaching and home use, with PACS-style tools, anonymisat
 
 - Electron wrapper in `desktop/`. It serves `dist/` over a private `app://` scheme and blocks all internet requests.
 - Try it locally with `npm run desktop`. Build installers for the current computer with `npm run dist` (output in `release/`).
-- Releases: pushing a tag such as `v1.0.1` runs `.github/workflows/desktop.yml`. That builds the Mac `.dmg` files (Apple chip and Intel) and the Windows `.exe` on GitHub's machines and attaches them to a GitHub Release. Bump `version` in `package.json` to match.
+- Releases: bumping `version` in `package.json` and pushing to `main` runs `.github/workflows/desktop.yml` (it can also be run by hand from the Actions tab). That builds the Mac `.dmg` files (Apple chip and Intel) and the Windows `.exe` on GitHub's machines and attaches them to a GitHub Release tagged `v<version>`.
 - The installers are not code-signed: the Mac build only has an ad-hoc signature (`desktop/adhoc-sign.cjs`), so macOS and Windows show a warning on first launch. The Release notes explain how to get past it. Removing the warning needs an Apple Developer ID (notarised) and a Windows code-signing certificate.
 
 ## Main source files

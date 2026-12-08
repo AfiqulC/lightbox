@@ -1,10 +1,12 @@
 # Builds the Mac and Windows installers on GitHub's own machines and attaches them to a Release.
-# Runs when a version tag like v1.0.0 is pushed, or by hand from the Actions tab.
+# Runs when package.json changes on main (bump "version" to make a new release), or by hand from the Actions tab.
+# The Release is tagged v<version> from package.json.
 name: Desktop installers
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['package.json', '.github/workflows/desktop.yml']
   workflow_dispatch:
 
 permissions:
@@ -37,15 +39,21 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.v.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Lightbox ${{ steps.v.outputs.version }}
+          make_latest: true
           files: out/*
           body: |
             **Download the installer for your computer**
