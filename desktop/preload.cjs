@@ -4,4 +4,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('lightboxDesktop', {
   latestVersion: () => ipcRenderer.invoke('lb:latest-version'),
   openDownload: () => ipcRenderer.invoke('lb:open-download'),
+  // true in the Microsoft Store version, which the Store updates by itself
+  store: process.argv.includes('--lb-store'),
 });

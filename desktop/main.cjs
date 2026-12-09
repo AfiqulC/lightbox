@@ -19,7 +19,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 900, minHeight: 600,
     title: 'Lightbox Viewer', backgroundColor: '#0b0d0f', show: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, preload: path.join(__dirname, 'preload.cjs') },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, preload: path.join(__dirname, 'preload.cjs'), additionalArguments: process.windowsStore ? ['--lb-store'] : [] },
   });
   win.once('ready-to-show', () => win.show());
   win.loadURL('app://lightbox/index.html');

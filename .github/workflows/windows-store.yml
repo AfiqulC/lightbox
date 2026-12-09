@@ -1,0 +1,45 @@
+# Builds the Microsoft Store package (MSIX/AppX) on a Windows machine. Run it by hand from the Actions tab.
+# The finished file is attached to the run as a downloadable "artifact" (Actions > the run > Artifacts).
+# Needs three repository variables from Partner Center (Settings > Secrets and variables > Actions > Variables):
+#   STORE_IDENTITY_NAME, STORE_PUBLISHER, STORE_PUBLISHER_DISPLAY_NAME
+# Without them it still builds, but only as a test file that the Store will reject.
+name: Microsoft Store package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  store:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --win --config desktop/store-config.cjs --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+      - name: Say whether this file can go to the Store
+        shell: bash
+        run: |
+          if [ -z "$STORE_IDENTITY_NAME" ] || [ -z "$STORE_PUBLISHER" ] || [ -z "$STORE_PUBLISHER_DISPLAY_NAME" ]; then
+            echo "::warning::Built with placeholder identity. The Store will reject this file. Add the three STORE_ variables from Partner Center and run again."
+          fi
+        env:
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lightbox-Viewer-Store-package
+          path: release/*.appx
+          if-no-files-found: error

@@ -535,7 +535,8 @@ function settingsDialog() {
   });
   const general = sec('General',
     row('Show the demo scan when the app opens', 'A sample brain CT to practise on.', sw('Show the demo scan', () => demoOn, (v) => { demoOn = v; try { v ? localStorage.removeItem('lb.noDemo') : localStorage.setItem('lb.noDemo', '1'); } catch { /* ignore */ } })),
-    desktop
+    desktop?.store ? row('Updates', 'This version comes from the Microsoft Store, which installs new versions for you.')
+    : desktop
       ? row('Tell me when a new version is available', updStatus, checkNow, sw('Update notices', () => prefs.updateCheck, (v) => { prefs.updateCheck = v; updStatus.textContent = v ? 'On. Lightbox Viewer will check once a day.' : 'Off. You can still check by hand.'; }))
       : row('Updates', 'The browser version is always the newest version. Reload the page to get it.'),
     row('Welcome guide', 'The short tour shown the first time.', btn('Show again', () => { d.close(); welcome(); })),
@@ -640,7 +641,7 @@ function updateNotice(latest: string) {
       h('button', { class: 'btn sm ghost', onclick: () => { prefs.skipVersion = latest; savePrefs(); el.remove(); } }, 'Skip this version')));
   document.body.append(el);
 }
-if (desktop && prefs.updateCheck) {
+if (desktop && !desktop.store && prefs.updateCheck) {
   let last = 0; try { last = +(localStorage.getItem('lb.updateLast') || 0); } catch { /* ignore */ }
   if (Date.now() - last > 20 * 3600e3) setTimeout(() => checkForUpdate(), 5000);
 }
