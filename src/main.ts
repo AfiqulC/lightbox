@@ -1692,6 +1692,14 @@ appEl.classList.toggle('side-hidden', !prefs.side);
 $('btn-side').onclick = toggleSide;
 $('btn-about').onclick = () => welcome();
 const closeSideNarrow = () => $('side').classList.remove('open');
+// on small screens the study browser slides over the image: a tap anywhere else closes it
+document.addEventListener('pointerdown', (e) => {
+  const side = $('side');
+  if (!narrow() || !side.classList.contains('open')) return;
+  const t = e.target as HTMLElement;
+  if (side.contains(t) || t.closest('#btn-side, #pb-series, #modal-root, .menu, .sheet-scrim, .scrim')) return;
+  closeSideNarrow();
+}, true);
 $('btn-worklist').innerHTML = icon('list') + '<span>Study list</span>';
 $('btn-worklist').onclick = () => worklist();
 $('btn-cases').innerHTML = icon('star') + '<span>Cases</span>';
@@ -2230,11 +2238,11 @@ const phoneBar = h('nav', { id: 'phonebar', 'aria-label': 'Tools' },
       menuItem('3D', () => show3D(), { icon: icon('vr'), disabled: tbButtons.get('vr')!.hasAttribute('disabled') }),
       menuItem('Pan', () => phoneTool('pan'), { icon: icon('pan'), on: app.tool === 'pan' }),
       h('hr'),
-      menuItem('Colour, rotate and flip…', () => setTimeout(() => sheet('Image', (mm) => {
+      Object.assign(menuItem('Colour, rotate and flip…', () => sheet('Image', (mm) => {
         mm.append(menuHead('Colour map'));
         for (const n of Object.keys(CMAPS)) mm.append(menuItem(n, () => setCmap(n), { on: (v?.cmap ?? 'Grey') === n, icon: swatch(n) }));
         mm.append(menuHead('Orientation'), ...orientItems());
-      })), { icon: icon('palette'), disabled: !stack }),
+      }), { icon: icon('palette'), disabled: !stack }), { className: 'keep' }),
       menuItem('DICOM tags', () => showTags(), { icon: icon('tags'), disabled: !v?.series }),
       menuItem('Anonymise', () => anonymise(), { icon: icon('anon') }),
       menuItem('Export', () => exportDialog(activeVp()), { icon: icon('export') }),

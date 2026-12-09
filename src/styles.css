@@ -453,3 +453,4 @@ body.phone .cc-body{padding:8px 12px 10px}
 @keyframes un-in{from{opacity:0;transform:translateY(8px)}}
 @media (max-width:600px){.set-row{flex-wrap:wrap;gap:8px 16px}.set-row .set-c:has(.segc),.set-row .set-c:has(.btn){width:100%}}
 body.phone .update-note{bottom:calc(70px + env(safe-area-inset-bottom))}
+.sheet kbd{display:none}
