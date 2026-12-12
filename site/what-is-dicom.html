@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What Is DICOM? A Plain-English Guide to Medical Image Files</title>
+<meta name="description" content="DICOM explained simply: what the format is, what is inside a .dcm file, why scans are many files, and how to view them.">
+<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1">
+<meta name="theme-color" content="#0b0d0f">
+<meta name="author" content="The Lightbox Viewer project">
+<link rel="canonical" href="https://lightboxviewer.co.uk/what-is-dicom.html">
+<link rel="alternate" hreflang="en-gb" href="https://lightboxviewer.co.uk/what-is-dicom.html">
+<link rel="alternate" hreflang="x-default" href="https://lightboxviewer.co.uk/what-is-dicom.html">
+<meta property="og:site_name" content="Lightbox Viewer">
+<meta property="og:locale" content="en_GB">
+<meta property="og:type" content="website">
+<meta property="og:title" content="What Is DICOM? A Plain-English Guide to Medical Image Files">
+<meta property="og:description" content="DICOM explained simply: what the format is, what is inside a .dcm file, why scans are many files, and how to view them.">
+<meta property="og:url" content="https://lightboxviewer.co.uk/what-is-dicom.html">
+<meta property="og:image" content="https://lightboxviewer.co.uk/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Lightbox Viewer showing a CT scan in axial, coronal and sagittal views">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="What Is DICOM? A Plain-English Guide to Medical Image Files">
+<meta name="twitter:description" content="DICOM explained simply: what the format is, what is inside a .dcm file, why scans are many files, and how to view them.">
+<meta name="twitter:image" content="https://lightboxviewer.co.uk/img/og.jpg">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='1' y='1' width='62' height='62' rx='14' fill='%231a2027'/%3E%3Crect x='11' y='13' width='9' height='38' rx='2.5' fill='%232a343e'/%3E%3Crect x='22' y='13' width='9' height='38' rx='2.5' fill='%234d6275'/%3E%3Crect x='33' y='13' width='9' height='38' rx='2.5' fill='%238db7d6'/%3E%3Crect x='44' y='13' width='9' height='38' rx='2.5' fill='%236cc4ff'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="preload" href="fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/inter-tight-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"What is DICOM?","description":"DICOM explained simply: what the format is, what is inside a .dcm file, why scans are many files, and how to view them.","datePublished":"2026-12-12","dateModified":"2026-12-12","inLanguage":"en-GB","mainEntityOfPage":"https://lightboxviewer.co.uk/what-is-dicom.html","image":"https://lightboxviewer.co.uk/img/og.jpg","author":{"@id":"https://lightboxviewer.co.uk/#org"},"publisher":{"@id":"https://lightboxviewer.co.uk/#org"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://lightboxviewer.co.uk/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://lightboxviewer.co.uk/guides.html"},{"@type":"ListItem","position":3,"name":"What is DICOM?","item":"https://lightboxviewer.co.uk/what-is-dicom.html"}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="Lightbox Viewer home"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="11" y="13" width="9" height="38" rx="2.5" fill="#3a4652"/><rect x="22" y="13" width="9" height="38" rx="2.5" fill="#5d7488"/><rect x="33" y="13" width="9" height="38" rx="2.5" fill="#9cc3df"/><rect x="44" y="13" width="9" height="38" rx="2.5" fill="#6cc4ff"/></svg><span>Lightbox <em>Viewer</em></span></a>
+    <nav class="nav" aria-label="Main"><a href="index.html#features">Features</a><a href="teaching-cases.html">Teaching cases</a><a href="guides.html" aria-current="page">Guides</a><a href="open-source.html">Open source</a><a class="btn primary sm" href="download.html">Download</a></nav>
+  </div>
+</header>
+<main id="main">
+
+<article class="prose">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="index.html">Home</a><span aria-hidden="true">/</span><a href="guides.html">Guides</a><span aria-hidden="true">/</span>What is DICOM?</nav>
+  <h1>What is DICOM?</h1>
+  <p class="updated">Updated 12 December 2026</p>
+  <div class="summary"><strong>In short</strong><p style="margin:6px 0 0">DICOM (Digital Imaging and Communications in Medicine) is the international standard for storing and sharing medical images such as CT, MRI, ultrasound and X-ray, along with information about the patient and the scan.</p></div>
+  
+<p>DICOM stands for <b>Digital Imaging and Communications in Medicine</b>. It is maintained by NEMA (the National Electrical Manufacturers Association) and used by almost every scanner, hospital archive and viewing system in the world. It is both a file format and a set of rules for sending images between machines.</p>
+<h2>What is inside a DICOM file?</h2>
+<p>A DICOM file holds two things together:</p>
+<ul>
+<li><b>The pixels:</b> the actual image, often with more detail than an ordinary photo. CT values, for example, are stored as numbers in Hounsfield units (HU) rather than simple brightness.</li>
+<li><b>The metadata:</b> a list of "tags". These record the patient's name and ID, the date, the scanner, the settings used, the position and orientation of the slice, and much more.</li>
+</ul>
+<p>You can see the tags in Lightbox Viewer by opening the DICOM tags window for any image.</p>
+<h2>Why is one scan many files?</h2>
+<p>A CT or MRI is a stack of slices, and by default each slice is its own file. A study (one visit) can hold several <b>series</b> (for example before and after contrast, or different MRI sequences), and each series can hold hundreds of images. That is why a scan on a disc is a folder full of files rather than a single picture.</p>
+<h2>Patient, study, series, image</h2>
+<p>DICOM organises everything in four levels: patient, then study, then series, then image. A viewer groups files into these levels for you, so you see a study list rather than a pile of files.</p>
+<h2>Compression and file extensions</h2>
+<p>Most files end in <code>.dcm</code>, but some have no extension. Images may be uncompressed or compressed with JPEG, lossless JPEG, JPEG-LS or JPEG 2000. Lightbox Viewer reads all of these.</p>
+<h2>DICOM is not just for hospitals</h2>
+<p>Students, teachers and researchers meet DICOM through public collections such as The Cancer Imaging Archive, and through discs given to patients. Because the files include personal data, they should be <a href="anonymise-dicom-files.html">anonymised before sharing</a>.</p>
+<h2>How do I open one?</h2>
+<p>You need a DICOM viewer. See <a href="how-to-open-a-dicom-file.html">how to open a DICOM file</a>.</p>
+
+  <div class="guide-cta"><h2>Try Lightbox Viewer</h2><p>Free, open source, and nothing is uploaded.</p><div class="btns" data-dl>
+      <a class="btn primary" data-os="mac" href="download.html#mac"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.7c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9s-1.8-.8-3-.8c-1.5 0-3 .9-3.8 2.3-1.6 2.8-.4 7 1.2 9.3.8 1.1 1.7 2.4 2.9 2.3 1.2 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.3.9-1.3 1.3-2.6 1.3-2.6s-2.5-1-2.5-3.8zM14.1 5.9c.6-.8 1.1-1.9 1-3-.9 0-2.1.6-2.7 1.4-.6.7-1.1 1.8-1 2.9 1 .1 2.1-.5 2.7-1.3z"/></svg><span>Download for Mac</span></a>
+      <a class="btn primary" data-os="store" href="https://apps.microsoft.com/detail/9pc9jscqbmbg" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5l7.4-1v7.1H3zM11.3 4.4L21 3v8.6h-9.7zM3 12.4h7.4v7.1L3 18.5zM11.3 12.4H21V21l-9.7-1.4z"/></svg><span>Get it from Microsoft Store</span></a>
+      <a class="btn primary" data-os="win" href="https://github.com/AfiqulC/lightbox/releases/latest/download/Lightbox-Viewer-Setup.exe"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5l7.4-1v7.1H3zM11.3 4.4L21 3v8.6h-9.7zM3 12.4h7.4v7.1L3 18.5zM11.3 12.4H21V21l-9.7-1.4z"/></svg><span>Download for Windows</span></a>
+      <a class="btn" href="app/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z"/></svg><span>Open in your browser</span></a>
+    </div></div>
+  <p class="small"><em>Lightbox Viewer is for teaching, learning and personal interest. It is not a medical device and must not be used to diagnose or make decisions about care. For your own health, ask the clinician who requested the scan.</em></p>
+  <div class="related"><h2>Related guides</h2><ul><li><a href="how-to-open-a-dicom-file.html">How to open a DICOM file</a></li><li><a href="anonymise-dicom-files.html">Anonymise DICOM files</a></li><li><a href="open-ct-mri-scan-cd.html">Open a CT or MRI scan from a CD</a></li><li><a href="ct-windowing-guide.html">CT windowing explained</a></li></ul></div>
+</article>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <div class="grid">
+      <div>
+        <a class="brand" href="index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="11" y="13" width="9" height="38" rx="2.5" fill="#3a4652"/><rect x="22" y="13" width="9" height="38" rx="2.5" fill="#5d7488"/><rect x="33" y="13" width="9" height="38" rx="2.5" fill="#9cc3df"/><rect x="44" y="13" width="9" height="38" rx="2.5" fill="#6cc4ff"/></svg><span>Lightbox <em>Viewer</em></span></a>
+        <p class="small">A free, open-source DICOM viewer for teaching, learning and research. Not a medical device and not for diagnostic use.</p>
+      </div>
+      <div><h4>Product</h4><ul>
+        <li><a href="download.html">Download</a></li>
+        <li><a href="app/">Open in your browser</a></li>
+        <li><a href="index.html#features">Features</a></li>
+        <li><a href="teaching-cases.html">Teaching cases</a></li>
+        <li><a href="guides.html">Guides</a></li>
+      </ul></div>
+      <div><h4>Guides</h4><ul>
+        <li><a href="how-to-open-a-dicom-file.html">Open a DICOM file</a></li>
+        <li><a href="free-dicom-viewer-mac.html">DICOM viewer for Mac</a></li>
+        <li><a href="free-dicom-viewer-windows.html">DICOM viewer for Windows</a></li>
+        <li><a href="online-dicom-viewer.html">Online DICOM viewer</a></li>
+        <li><a href="what-is-dicom.html">What is DICOM?</a></li>
+      </ul></div>
+      <div><h4>Open source</h4><ul>
+        <li><a href="https://github.com/AfiqulC/lightbox">Source code on GitHub</a></li>
+        <li><a href="https://github.com/AfiqulC/lightbox/issues">Report a problem</a></li>
+        <li><a href="https://github.com/AfiqulC/lightbox/releases">All releases</a></li>
+        <li><a href="open-source.html">Licence and credits</a></li>
+      </ul></div>
+      <div><h4>Legal</h4><ul>
+        <li><a href="privacy.html">Privacy policy</a></li>
+        <li><a href="privacy.html#cookies">Cookies</a></li>
+        <li><a href="terms.html">Terms of use</a></li>
+        <li><a href="terms.html#medical">Medical disclaimer</a></li>
+      </ul></div>
+    </div>
+    <div class="legal">
+      <span>© 2026 The Lightbox Viewer project. Released under the MIT licence.</span>
+      <span>No cookies. No tracking. No adverts.</span>
+    </div>
+  </div>
+</footer>
+<script src="js/site.js" defer></script>
+</body>
+</html>

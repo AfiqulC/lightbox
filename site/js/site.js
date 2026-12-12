@@ -6,7 +6,9 @@
   var os = mobile ? 'other' : /Mac/i.test(platform) || /Mac OS X/.test(ua) ? 'mac' : /Win/i.test(platform) || /Windows/.test(ua) ? 'win' : 'other';
 
   document.querySelectorAll('[data-dl]').forEach(function (row) {
-    var mac = row.querySelector('[data-os=mac]'), win = row.querySelector('[data-os=win]');
+    var mac = row.querySelector('[data-os=mac]'), win = row.querySelector('[data-os=win]'), store = row.querySelector('[data-os=store]');
+    if (store && os !== 'win') store.hidden = true;
+    if (store && os === 'win') { win.classList.remove('primary'); row.insertBefore(store, row.firstChild); if (mac) mac.classList.remove('primary'); return; }
     if (os === 'mac' && win) { win.classList.remove('primary'); row.insertBefore(mac, row.firstChild); }
     else if (os === 'win' && mac) { mac.classList.remove('primary'); row.insertBefore(win, row.firstChild); }
     else if (os === 'other') {

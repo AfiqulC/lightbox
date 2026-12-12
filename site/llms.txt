@@ -1,0 +1,26 @@
+# Lightbox Viewer
+
+> Lightbox Viewer is a free, open-source (MIT) DICOM viewer for learning radiology. It runs on Mac, Windows (Microsoft Store) and in a web browser. Scans are processed locally and never uploaded. It is not a medical device and not for diagnostic use.
+
+## Main pages
+- [Home](https://lightboxviewer.co.uk/): overview and FAQ
+- [Download](https://lightboxviewer.co.uk/download.html): Mac, Windows and Microsoft Store
+- [Browser version](https://lightboxviewer.co.uk/app/): runs entirely in the browser
+- [Open source and credits](https://lightboxviewer.co.uk/open-source.html)
+- [Privacy](https://lightboxviewer.co.uk/privacy.html)
+
+## Guides
+- [Open a DICOM file](https://lightboxviewer.co.uk/how-to-open-a-dicom-file.html): Double-clicking a .dcm file usually does nothing, because Windows and macOS have no built-in DICOM viewer. Install or open a free viewer such as Lightbox Viewer, then drag the file or folder onto it.
+- [DICOM viewer for Mac](https://lightboxviewer.co.uk/free-dicom-viewer-mac.html): Lightbox Viewer is a free, open-source DICOM viewer with separate downloads for Macs with an Apple chip (M1 and later) and Intel Macs. It works offline, and nothing is uploaded.
+- [DICOM viewer for Windows](https://lightboxviewer.co.uk/free-dicom-viewer-windows.html): Install Lightbox Viewer from the <a href="https://apps.microsoft.com/detail/9pc9jscqbmbg">Microsoft Store</a> for a one-click install with no security warning, or download the .exe installer. It is free, open source and works offline.
+- [Online DICOM viewer](https://lightboxviewer.co.uk/online-dicom-viewer.html): The browser version of Lightbox Viewer runs entirely inside your browser tab. Your files are read locally, not sent to a server, so you can view a scan without installing anything and without it leaving your computer.
+- [What is DICOM?](https://lightboxviewer.co.uk/what-is-dicom.html): DICOM (Digital Imaging and Communications in Medicine) is the international standard for storing and sharing medical images such as CT, MRI, ultrasound and X-ray, along with information about the patient and the scan.
+- [Open a scan from a CD](https://lightboxviewer.co.uk/open-ct-mri-scan-cd.html): Copy the whole disc to a folder on your computer, then drag that folder into a DICOM viewer such as Lightbox Viewer. You do not need the disc's own program, which often will not run on modern computers.
+- [Anonymise DICOM files](https://lightboxviewer.co.uk/anonymise-dicom-files.html): Anonymising means removing or replacing the personal information in a DICOM file, such as name, ID and dates, before you share it. Automatic tools help, but you must always check the result yourself.
+- [DICOM viewer for students](https://lightboxviewer.co.uk/dicom-viewer-for-students.html): Lightbox Viewer was built for learning radiology. It is free, needs no account, comes with real teaching cases and a quiz mode, and works on your own laptop or in a browser.
+- [CT windowing explained](https://lightboxviewer.co.uk/ct-windowing-guide.html): CT images hold far more shades than a screen can show. Windowing chooses which range of Hounsfield units is stretched across black to white. The level is the centre of that range and the width is how wide it is.
+- [Teaching cases](https://lightboxviewer.co.uk/teaching-cases.html): Lightbox Viewer includes seven real, anonymised cases from public research archives. Each has a clinical history, a quiz mode and expert outlines you can reveal, and none of the findings are given away in advance.
+
+## Source
+- [GitHub](https://github.com/AfiqulC/lightbox)
+- [Microsoft Store](https://apps.microsoft.com/detail/9pc9jscqbmbg)
