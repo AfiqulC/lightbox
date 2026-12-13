@@ -73,18 +73,18 @@ jobs:
           APP=$(ls -d release/mas-universal/*.app)
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -d --entitlements - "$APP" | head -30
-          pkgutil --check-signature release/*.pkg
+          pkgutil --check-signature release/mas-universal/*.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: Lightbox-Viewer-MacAppStore
-          path: release/*.pkg
+          path: release/mas-universal/*.pkg
           retention-days: 14
       - name: Upload to App Store Connect
         if: inputs.upload
         run: |
           mkdir -p ~/private_keys
           printf '%s' "$ASC_KEY_P8" > ~/private_keys/AuthKey_$ASC_KEY_ID.p8
-          xcrun altool --upload-app --type macos --file release/*.pkg --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          xcrun altool --upload-app --type macos --file release/mas-universal/*.pkg --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
           rm -f ~/private_keys/AuthKey_$ASC_KEY_ID.p8
 
       - name: Revoke this run's certificates
