@@ -23,7 +23,6 @@ jobs:
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-      ASC_DIR: ${{ runner.temp }}/asc
     steps:
       - uses: actions/checkout@v4
       - name: Check the App Store Connect secrets are set
@@ -31,6 +30,7 @@ jobs:
           if [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_KEY_P8" ]; then
             echo "::error::Add ASC_ISSUER_ID, ASC_KEY_ID and ASC_KEY_P8 as repository secrets first."; exit 1
           fi
+          echo "ASC_DIR=$RUNNER_TEMP/asc" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
