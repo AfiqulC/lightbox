@@ -88,24 +88,21 @@ def main(folder, attach_build):
 
     def age_rating():
         d = req("GET", f"/appInfos/{info['id']}/ageRatingDeclaration")["data"]
-        skipped, done = [], []
-        for k, v in d["attributes"].items():
-            if "override" in k.lower() or k in ("kidsAgeBand", "developerAgeRatingInfoUrl", "ageRatingOverrideV2"):
-                continue
-            want = [L["ageRating"][k]] if k in L["ageRating"] else ([v] if v is not None else ["NONE", False])
-            for w in want:
-                try:
-                    req("PATCH", f"/ageRatingDeclarations/{d['id']}", {"data": {"type": "ageRatingDeclarations",
-                                                                                "id": d["id"], "attributes": {k: w}}})
-                    done.append(k)
-                    break
-                except ApiError as e:
-                    err = str(e)
-            else:
-                skipped.append(f"{k} ({err[:120]})")
-        if skipped:
-            raise ApiError("could not set " + "; ".join(skipped))
-        return f"{len(done)} questions answered"
+        # Apple wants every question answered in one request: graded questions take NONE / INFREQUENT_OR_MILD /
+        # FREQUENT_OR_INTENSE, yes/no questions take true or false. Anything not listed here is left as it is.
+        graded = {"alcoholTobaccoOrDrugUseOrReferences", "contests", "gamblingSimulated", "gunsOrOtherWeapons",
+                  "horrorOrFearThemes", "matureOrSuggestiveThemes", "medicalOrTreatmentInformation",
+                  "profanityOrCrudeHumor", "sexualContentGraphicAndNudity", "sexualContentOrNudity",
+                  "violenceCartoonOrFantasy", "violenceRealistic", "violenceRealisticProlongedGraphicOrSadistic"}
+        yes_no = {"advertising", "ageAssurance", "datingAndRelationships", "gambling", "healthOrWellnessTopics", "lootBox",
+                  "messagingAndChat", "parentalControls", "sharedLocation", "socialMedia", "socialMediaAgeRestricted",
+                  "unrestrictedWebAccess", "userGeneratedContent"}
+        attrs = {k: L["ageRating"].get(k, "NONE" if k in graded else False)
+                 for k in d["attributes"] if k in graded | yes_no}
+        req("PATCH", f"/ageRatingDeclarations/{d['id']}", {"data": {"type": "ageRatingDeclarations", "id": d["id"],
+                                                                    "attributes": attrs}})
+        left = [k for k, v in d["attributes"].items() if v is None and k not in attrs]
+        return f"{len(attrs)} questions answered" + (f"; not answered: {', '.join(left)}" if left else "")
 
     def version_fields():
         build_ver = json.loads(Path("package.json").read_text())["version"]
@@ -196,6 +193,10 @@ def main(folder, attach_build):
         req("PATCH", f"/appStoreVersions/{ver['id']}/relationships/build", {"data": {"type": "builds", "id": b["id"]}})
         return f"build {version} ({b['attributes']['version']})"
 
+    only = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")]
+    if only:  # e.g. --only=age_rating
+        step(only[0], locals()[only[0]])
+        sys.exit(1 if problems else 0)
     step("Name, subtitle, privacy policy URL", app_info_text)
     step("Categories", categories)
     step("Third-party content declaration", content_rights)

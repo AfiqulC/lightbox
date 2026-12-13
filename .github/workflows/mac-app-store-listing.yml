@@ -9,6 +9,10 @@ on:
         description: Also attach the newest processed build to the version
         type: boolean
         default: true
+      only:
+        description: Run just one step (e.g. age_rating); leave empty for all
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -27,4 +31,4 @@ jobs:
           python-version: '3.12'
       - run: pip install pyjwt cryptography requests
       - name: Fill in the listing
-        run: python scripts/asc_listing.py store/mac-app-store ${{ inputs.attach_build && '--build' || '' }}
+        run: python scripts/asc_listing.py store/mac-app-store ${{ inputs.attach_build && '--build' || '' }} ${{ inputs.only && format('--only={0}', inputs.only) || '' }}
