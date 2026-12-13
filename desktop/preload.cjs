@@ -5,5 +5,6 @@ contextBridge.exposeInMainWorld('lightboxDesktop', {
   latestVersion: () => ipcRenderer.invoke('lb:latest-version'),
   openDownload: () => ipcRenderer.invoke('lb:open-download'),
   // true in the Microsoft Store version, which the Store updates by itself
-  store: process.argv.includes('--lb-store'),
+  // 'win' (Microsoft Store), 'mac' (Mac App Store) or false
+  store: (process.argv.find((x) => x.startsWith('--lb-store=')) || '').split('=')[1] || false,
 });

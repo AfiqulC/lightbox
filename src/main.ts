@@ -535,7 +535,7 @@ function settingsDialog() {
   });
   const general = sec('General',
     row('Show the demo scan when the app opens', 'A sample brain CT to practise on.', sw('Show the demo scan', () => demoOn, (v) => { demoOn = v; try { v ? localStorage.removeItem('lb.noDemo') : localStorage.setItem('lb.noDemo', '1'); } catch { /* ignore */ } })),
-    desktop?.store ? row('Updates', 'This version comes from the Microsoft Store, which installs new versions for you.')
+    desktop?.store ? row('Updates', `This version comes from the ${desktop.store === 'mac' ? 'Mac App Store' : 'Microsoft Store'}, which installs new versions for you.`)
     : desktop
       ? row('Tell me when a new version is available', updStatus, checkNow, sw('Update notices', () => prefs.updateCheck, (v) => { prefs.updateCheck = v; updStatus.textContent = v ? 'On. Lightbox Viewer will check once a day.' : 'Off. You can still check by hand.'; }))
       : row('Updates', 'The browser version is always the newest version. Reload the page to get it.'),

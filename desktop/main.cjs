@@ -11,6 +11,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const ROOT = path.join(__dirname, '..', 'dist');
+// Store builds (Microsoft Store, Mac App Store): the store installs updates, so the app never checks for them.
+const STORE = !!(process.windowsStore || process.mas);
 let win = null;
 // keep the library in the same folder as version 1.0.0 (named Lightbox) so nothing is lost on update
 app.setPath('userData', path.join(app.getPath('appData'), 'Lightbox'));
@@ -19,7 +21,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 900, minHeight: 600,
     title: 'Lightbox Viewer', backgroundColor: '#0b0d0f', show: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, preload: path.join(__dirname, 'preload.cjs'), additionalArguments: process.windowsStore ? ['--lb-store'] : [] },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, preload: path.join(__dirname, 'preload.cjs'), additionalArguments: STORE ? [`--lb-store=${process.mas ? 'mac' : 'win'}`] : [] },
   });
   win.once('ready-to-show', () => win.show());
   win.loadURL('app://lightbox/index.html');
@@ -33,6 +35,7 @@ function createWindow() {
 // session, apart from the viewer (whose internet access stays blocked), and sends no scans, names or IDs.
 const LATEST = 'https://api.github.com/repos/AfiqulC/lightbox/releases/latest';
 ipcMain.handle('lb:latest-version', async () => {
+  if (STORE) return null;
   try {
     const ses = session.fromPartition('lightbox-update-check');
     const r = await ses.fetch(LATEST, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Lightbox-Viewer-update-check' }, cache: 'no-store' });
