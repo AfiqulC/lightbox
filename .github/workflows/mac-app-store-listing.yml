@@ -1,0 +1,30 @@
+# Fills in the Mac App Store listing (text, categories, age rating, price, screenshots, review notes) from
+# store/mac-app-store/ using the App Store Connect API. It never submits the app for review.
+name: Mac App Store listing
+
+on:
+  workflow_dispatch:
+    inputs:
+      attach_build:
+        description: Also attach the newest processed build to the version
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  listing:
+    runs-on: ubuntu-latest
+    env:
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyjwt cryptography requests
+      - name: Fill in the listing
+        run: python scripts/asc_listing.py store/mac-app-store ${{ inputs.attach_build && '--build' || '' }}

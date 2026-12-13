@@ -1,0 +1,27 @@
+{
+  "name": "Lightbox Viewer",
+  "subtitle": "Free DICOM viewer for teaching",
+  "privacyPolicyUrl": "https://lightboxviewer.co.uk/privacy.html",
+  "promotionalText": "Open CT, MRI and X-ray scans, measure them, view them in 3D and learn from real teaching cases. Free, open source, and your scans never leave your Mac.",
+  "description": "Lightbox Viewer is a free, open-source viewer for medical scans (DICOM files) made for teaching, studying and home use. Open CT, MRI, X-ray, PET and ultrasound studies, scroll through them, measure them, view them in 3D and learn from real teaching cases. Everything happens on your own Mac. Nothing is uploaded, there are no accounts and no adverts.\n\nNOT FOR DIAGNOSTIC USE. Lightbox Viewer is an educational tool. It must not be used to diagnose, treat or make decisions about any patient's care.\n\nLEARN FROM REAL CASES\n• Built-in teaching library of real, anonymised scans from public research archives, each with a short history, \"how to explore\" tips, a \"Reveal findings\" button and a \"Quiz me\" mode.\n• Compare studies side by side, such as before and after surgery, or different scan phases, with linked scrolling.\n• Teaching mode hides names, IDs and dates so you can present safely.\n• Presenting mode with a laser pointer and pen, and a key-image slideshow.\n\nVIEW SCANS PROPERLY\n• Smooth scrolling, zoom, pan, cine playback and a magnifying loupe.\n• Window and level presets for brain, lung, bone, liver, soft tissue and more, plus your own saved presets, and colour maps for PET.\n• Multiplanar reformatting (MPR): axial, coronal and sagittal views linked by crosshair lines you can drag, with thin and thick slab and MIP.\n• 3D volume rendering with bone, skin, vessel and lung presets.\n• Layouts from one image to a grid. Reference lines show where slices cross.\n• Opens DICOM files, whole folders and ZIP archives, including common compressed formats.\n\nMEASURE AND ANNOTATE\n• Length, angle, Cobb angle, ellipse, rectangle, freehand region and point probes, with area, mean, minimum and maximum values.\n• Click inside a lesion to outline it and estimate its volume.\n• Calibration for images without pixel spacing, a measurements list, and copy or save as CSV.\n• Key images, case notes and a simple report with templates.\n\nPRIVATE BY DESIGN\n• Works offline. The app has no network access at all, so your scans, notes and measurements never leave your Mac.\n• Studies you open can be kept in your library so they are there next time. You can turn this off.\n• Back up your whole library to one file and restore it on another computer.\n• Inspect every DICOM tag, and anonymise or export studies.\n\nFREE AND OPEN SOURCE\nLightbox Viewer is released under the MIT licence. There is no subscription, no trial and no in-app purchases. The full source code is on GitHub, so anyone can check what it does.\n\nThe teaching cases come from public research archives and are used under their open licences. Credits are listed at lightboxviewer.co.uk/open-source.html.",
+  "keywords": "dicom,radiology,ct,mri,x-ray,medical imaging,anatomy,mpr,3d,pacs,scan,student,teaching",
+  "supportUrl": "https://github.com/AfiqulC/lightbox/issues",
+  "marketingUrl": "https://lightboxviewer.co.uk",
+  "copyright": "2026 The Lightbox Viewer project",
+  "primaryCategory": "MEDICAL",
+  "secondaryCategory": "EDUCATION",
+  "contentRights": "USES_THIRD_PARTY_CONTENT",
+  "ageRating": {
+    "medicalOrTreatmentInformation": "FREQUENT_OR_INTENSE",
+    "healthOrWellnessTopics": true
+  },
+  "reviewNotes": "Lightbox Viewer is a free, open-source (MIT) DICOM medical image viewer for education. It is clearly labelled \"not for diagnostic use\" in the app and in the description, and is not intended for diagnosis or treatment. To try it: the app opens with a built-in demo scan; click \"Cases\" in the left panel and open any teaching case to see real, anonymised scans from public research archives (credits and licences in the app and at lightboxviewer.co.uk/open-source.html). The app has no network access, collects no data, has no accounts and no purchases. It only reads files the user chooses in the Open dialog. Source code: https://github.com/AfiqulC/lightbox",
+  "screenshots": [
+    "1-viewer.png",
+    "2-teaching-case-mri.png",
+    "3-compare-phases-ct.png",
+    "4-mpr-three-planes.png",
+    "5-measurements.png",
+    "6-3d-volume.png"
+  ]
+}
